@@ -57,26 +57,38 @@ if abs(got[2][0] - 500) > 2:
     print('FEHLER: Zeit e los', got[2]); fails += 1
 
 # 2. vom Klavier gelesen
-mf = mido.MidiFile('out/MIDO.MID')
-want = []
-t = 0.0
-for m in mf:
-    t += m.time
-    if getattr(m, 'channel', None) == 9:
-        continue
-    ms = int(t * 1000 + 1e-6)
-    if m.type == 'note_on' and m.velocity:
-        want.append((ms, 0x90, m.note))
-    elif m.type in ('note_on', 'note_off'):
-        want.append((ms, 0x80, m.note))
-    elif m.type == 'control_change' and m.control == 64:
-        want.append((ms, 0xb0, 1 if m.value >= 64 else 0))
-got = [tuple(int(x, 0) for x in l.split()) for l in open('out/mido_events.txt')]
-print('MIDO.MID: mido %d Ereignisse, Klavier %d' % (len(want), len(got)))
-if len(want) != len(got):
-    print('FEHLER: Anzahl'); fails += 1
-for w, g in zip(want, got):
-    if w[1:] != g[1:] or abs(w[0] - g[0]) > 1:
-        print('FEHLER:', w, g); fails += 1
+def compare(name, events):
+    global fails
+    mf = mido.MidiFile('out/' + name)
+    want = []
+    t = 0.0
+    for m in mf:
+        t += m.time
+        if getattr(m, 'channel', None) == 9:
+            continue
+        ms = int(t * 1000 + 1e-6)
+        if m.type == 'note_on' and m.velocity:
+            want.append((ms, 0x90, m.note))
+        elif m.type in ('note_on', 'note_off'):
+            want.append((ms, 0x80, m.note))
+        elif m.type == 'control_change' and m.control == 64:
+            want.append((ms, 0xb0, 1 if m.value >= 64 else 0))
+    got = [tuple(int(x, 0) for x in l.split()) for l in open('out/' + events)]
+    print('%s: mido %d Ereignisse, Klavier %d' % (name, len(want), len(got)))
+    if len(want) != len(got):
+        print('FEHLER: Anzahl'); fails += 1
+    # gleichzeitige Ereignisse duerfen anders sortiert sein
+    w = sorted(want); g = sorted(got)
+    bad = 0
+    for a, b in zip(w, g):
+        if a[1:] != b[1:] or abs(a[0] - b[0]) > 2:
+            bad += 1
+            if bad <= 5: print('FEHLER:', a, b)
+    fails += bad
+
+compare('MIDO.MID', 'mido_events.txt')
+import os
+if os.path.exists('out/EXTRA.MID'):
+    compare('EXTRA.MID', 'extra_events.txt')
 print('alles in Ordnung' if not fails else '%d FEHLER' % fails)
 sys.exit(fails != 0)

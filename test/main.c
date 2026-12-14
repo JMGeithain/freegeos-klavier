@@ -544,6 +544,30 @@ int main(void)
             quiet();
         }
     }
+    /* beliebige weitere Datei (out/EXTRA.MID, nicht im Repo) */
+    {
+        FILE *o = fopen("out/EXTRA.MID", "rb");
+        if (o) {
+            fclose(o);
+            dlgCount = 0;
+            strcpy(mockSelName, "EXTRA.MID");
+            KProcessClass_MSG_KP_OPEN_MIDI();
+            printf("EXTRA.MID: %d Ereignisse, %u s, Klang %d, Meldungen %d\n", nEv,
+                   nEv ? (unsigned) (((KEvent *) memTab[hSong])[nEv - 1].t / 1000) : 0, sInstr, dlgCount);
+            CHECK(nEv > 0 && songMode == MODE_PLAY, "EXTRA.MID spielt");
+            run(600);
+            snap("extra");
+            KContentClass_MSG_KL_STOP();
+            o = fopen("out/extra_events.txt", "w");
+            {
+                KEvent *e = (KEvent *) MemLock(hSong);
+                for (i = 0; i < nEv; i++) fprintf(o, "%u 0x%02x %d\n", (unsigned) e[i].t, e[i].st, e[i].d1);
+                MemUnlock(hSong);
+            }
+            fclose(o);
+            quiet();
+        }
+    }
     /* kaputte Datei */
     dlgCount = 0;
     strcpy(mockSelName, "KAPUTT.MID");

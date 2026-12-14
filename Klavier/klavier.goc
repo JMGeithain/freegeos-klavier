@@ -1591,7 +1591,9 @@ RdByte(void)
 {
     if (ferr) return 0;
     if (fpos >= flen) {
-        flen = FileRead(mf, fbuf, sizeof(fbuf), TRUE);
+        /* noErrorFlag = FALSE: das Dateiende (kurzer letzter Block) ist
+         * kein Systemfehler, FileRead liefert dann einfach weniger Bytes */
+        flen = FileRead(mf, fbuf, sizeof(fbuf), FALSE);
         fpos = 0;
         if (flen == 0 || flen > sizeof(fbuf)) {
             flen = 0;
@@ -1936,7 +1938,7 @@ static void
 WrFlush(void)
 {
     if (fpos && !ferr) {
-        if (FileWrite(mf, fbuf, fpos, TRUE) != fpos) ferr = TRUE;
+        if (FileWrite(mf, fbuf, fpos, FALSE) != fpos) ferr = TRUE;
     }
     fpos = 0;
 }
@@ -2039,7 +2041,7 @@ WriteMidi(void)
     fbuf[1] = 0;
     fbuf[2] = (byte) (i >> 8);
     fbuf[3] = (byte) i;
-    if (FileWrite(mf, fbuf, 4, TRUE) != 4) return FALSE;
+    if (FileWrite(mf, fbuf, 4, FALSE) != 4) return FALSE;
     return TRUE;
 }
 
@@ -2096,7 +2098,7 @@ OpenSelected(void)
      * Instrument melden (gmMap uebersetzt GM-Programm, 0xfffe heisst
      * kein Programm in der Datei, Klang bleibt). */
     err = ParseMidi(&prog, &trunc);
-    FileClose(mf, TRUE);
+    FileClose(mf, FALSE);
     if (err) {
         SongClear();
         songName[0] = 0;
@@ -2367,7 +2369,7 @@ WriteSettings(void)
     ok = FALSE;
     if (mf) {
         ok = WriteMidi();
-        FileClose(mf, TRUE);
+        FileClose(mf, FALSE);
     }
     FilePopDir();
     if (!ok) KMessage(@StrErrSave, CDT_ERROR);
@@ -2535,6 +2537,15 @@ Font(word size, Boolean bold)
 }
 
 /* n-tes Feld aus "a|b|c" */
+/* Pct: p Prozent von v. Der Watcom-Compiler rechnet mit 16-Bit-int:
+ * W * 62 waere bei 822 Punkten Breite schon ueber 32767 und wuerde
+ * negativ - deshalb wird hier in 32 Bit (sdword) gerechnet. */
+static sword
+Pct(sword v, word p)
+{
+    return (sword) (((sdword) v * p) / 100);
+}
+
 /* n-tes Feld einer "a|b|c"-Textliste liefern: Zeiger auf den Anfang
  * und Laenge in *len; der Text selbst wird nicht veraendert und ist
  * nicht nullterminiert, darum immer mit Laenge zeichnen/kopieren. */
@@ -3055,7 +3066,7 @@ PaintStaff(void)
     ry = sp / 2;
     if (rx < 2) rx = 2;
     if (ry < 2) ry = 2;
-    xc = sx0 + (sx1 - sx0) * 55 / 100;
+    xc = sx0 + Pct(sx1 - sx0, 55);
     for (i = 0; i < cnt; i++) {
         /* Vorbereiten: Sekunden (Stufenabstand hoechstens 1) bekommen
          * den Kopf daneben, aber nur im selben System und nicht zwei
@@ -3200,7 +3211,7 @@ Layout(void)
     stH = 0;
     sp = 0;
     if (sShow & SHOW_STAFF) {
-        stH = (H - lidH) * 42 / 100;
+        stH = Pct(H - lidH, 42);
         sp = stH / 20;
         if (sp < 3) stH = sp = 0;
     }
@@ -3210,7 +3221,7 @@ Layout(void)
     yTre = stY0 + stH / 2 - 2 * sp;
     yBas = stY0 + stH / 2 + 2 * sp;
     sx0 = 6 + sp;
-    sx1 = (sShow & SHOW_NAMES) ? W * 62 / 100 : W - 6 - sp;
+    sx1 = (sShow & SHOW_NAMES) ? Pct(W, 62) : W - 6 - sp;
     /* Filzstreifen und Tastatur darunter, kleiner Rand unten;
      * schwarze Taste 58 Prozent der weissen Breite (mindestens 3)
      * und 63 Prozent der Tastaturhoehe. Diese Anteile sind
@@ -3221,9 +3232,9 @@ Layout(void)
     kY1 = H - (H / 120 + 2);
     kX0 = 2;
     kW = W - 4;
-    bW = (sword) ((kW / (sword) nWhite) * 58 / 100);
+    bW = Pct(kW / (sword) nWhite, 58);
     if (bW < 3) bW = 3;
-    bH = (kY1 - kY0) * 63 / 100;
+    bH = Pct(kY1 - kY0, 63);
 }
 
 /* Ganze Spielflaeche zeichnen: Layout, Deckel, Notenzeile, Filz,
