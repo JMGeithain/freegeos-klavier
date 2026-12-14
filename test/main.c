@@ -7,7 +7,7 @@
 
 FILE *LOG;
 dword mockTime = 1000;
-int mockMax, fmNotes, dlgCount;
+int mockMax, fmNotes, dlgCount, mockWinW = 616, mockWinH = 300;
 char mockSelName[64], mockSaveName[64];
 unsigned char capBuf[11025 * 200];
 long capN, capMax = sizeof capBuf;
@@ -15,13 +15,15 @@ static int fails;
 
 #define CHECK(c, ...) do { if (!(c)) { fails++; printf("FEHLER: "); printf(__VA_ARGS__); printf("\n"); } } while (0)
 
+/* wie in FreeGEOS: die eigenen Grenzen des Inhalts bleiben leer,
+ * die Groesse kommt nur vom Fenster */
 static void resize(int w, int h)
 {
-    mockSelf.VI_bounds.R_left = 0;
-    mockSelf.VI_bounds.R_top = 0;
-    mockSelf.VI_bounds.R_right = w;
-    mockSelf.VI_bounds.R_bottom = h;
-    KContentClass_MSG_META_CONTENT_VIEW_SIZE_CHANGED(w, h, 0);
+    static int opened;
+    mockWinW = w;
+    mockWinH = h;
+    if (!opened++) KContentClass_MSG_META_CONTENT_VIEW_WIN_OPENED(w, h, 0);
+    else KContentClass_MSG_META_CONTENT_VIEW_SIZE_CHANGED(w, h, 0);
 }
 
 static void snap(const char *name)
@@ -30,7 +32,7 @@ static void snap(const char *name)
     sprintf(p, "out/%s.log", name);
     fclose(LOG);
     LOG = fopen(p, "w");
-    fprintf(LOG, "SIZE %d %d\n", mockSelf.VI_bounds.R_right, mockSelf.VI_bounds.R_bottom);
+    fprintf(LOG, "SIZE %d %d\n", mockWinW, mockWinH);
     KContentClass_MSG_VIS_DRAW(1);
     fclose(LOG);
     LOG = fopen("/dev/null", "w");
@@ -201,6 +203,10 @@ int main(void)
     LOG = fopen("/dev/null", "w");
     ReadSettings();
     SoundInit();
+    /* erstes Zeichnen, bevor eine Groessenmeldung kam (nur Fenster) */
+    mockWinW = 616; mockWinH = 300;
+    KContentClass_MSG_VIS_DRAW(1);
+    CHECK(W == 616 && H == 300 && kY1 > kY0 + 50, "Groesse aus dem Fenster (%d x %d)", W, H);
     resize(616, 300);
 
     /* ---- Tonhoehe aller Klaenge (A4), Oktavlage beachtet ---- */

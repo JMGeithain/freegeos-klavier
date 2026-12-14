@@ -149,6 +149,7 @@ typedef struct {
     @message void MSG_KL_PANIC();
     @message void MSG_KL_SONG_LOADED(word instr);
     @message void MSG_KL_KEY(word character, word flags, word state);
+    @message void MSG_KL_REDRAW();
 @endc;
 
 @classdecl KProcessClass, neverSaved;
@@ -1697,7 +1698,7 @@ WriteSettings(void)
         /* keine Soundkarte mit Sample-Wiedergabe */
         @call KOutDigital::MSG_GEN_SET_NOT_ENABLED(VUM_DELAYED_VIA_UI_QUEUE);
     }
-    @send KContent::MSG_VIS_INVALIDATE();
+    @send KContent::MSG_KL_REDRAW();
 }
 
 @method KProcessClass, MSG_GEN_PROCESS_CLOSE_APPLICATION
@@ -2789,7 +2790,7 @@ SetKbBase(sword b)
     sKbBase = (byte) b;
     if (sRange != RG_88) {
         Layout();
-        @send KContent::MSG_VIS_INVALIDATE();       /* Ausschnitt wandert mit */
+        @send KContent::MSG_KL_REDRAW();       /* Ausschnitt wandert mit */
         return;
     }
     RedrawFelt();
@@ -2934,16 +2935,27 @@ KeyAt(sword x, sword y, byte *vel)
  *              Spielflaeche (UI-Thread)
  ***********************************************************************/
 
+/* Groesse kommt vom Fenster der Ansicht selbst: Ein VisContent ohne
+ * Kinder hat keine verlaessliche eigene Groesse (VI_bounds bleibt leer). */
+static void
+TakeSize(sword w, sword h)
+{
+    if (w > 40 && h > 40) {
+        W = w;
+        H = h;
+    }
+}
+
 @method KContentClass, MSG_VIS_DRAW
 {
-    orgX = pself->VI_bounds.R_left;
-    orgY = pself->VI_bounds.R_top;
-    W = pself->VI_bounds.R_right - pself->VI_bounds.R_left;
-    H = pself->VI_bounds.R_bottom - pself->VI_bounds.R_top;
-    if (W < 40 || H < 40) return;
+    Rectangle r;
+
+    GrGetWinBounds(gstate, &r);
+    TakeSize(r.R_right - r.R_left + 1, r.R_bottom - r.R_top + 1);
+    orgX = 0;
+    orgY = 0;
     curGs = gstate;
     GrSaveState(gstate);
-    GrApplyTranslation(gstate, MakeWWFixed(orgX), MakeWWFixed(orgY));
     PaintAll();
     GrRestoreState(gstate);
     curGs = NullHandle;
@@ -2951,16 +2963,30 @@ KeyAt(sword x, sword y, byte *vel)
     staffDirty = FALSE;
 }
 
+/* ganzes Fenster neu zeichnen lassen */
+@method KContentClass, MSG_KL_REDRAW
+{
+    GStateHandle gs = @call self::MSG_VIS_VUP_CREATE_GSTATE();
+
+    if (!gs) return;
+    GrInvalRect(gs, 0, 0, W, H);
+    GrDestroyState(gs);
+}
+
+@method KContentClass, MSG_META_CONTENT_VIEW_WIN_OPENED
+{
+    @callsuper();
+    TakeSize((sword) viewWidth, (sword) viewHeight);
+    Layout();
+}
+
 /* Fenster groesser/kleiner: alles neu aufteilen und zeichnen */
 @method KContentClass, MSG_META_CONTENT_VIEW_SIZE_CHANGED
 {
     @callsuper();
-    if (viewWidth > 40 && viewHeight > 40) {
-        W = (sword) viewWidth;
-        H = (sword) viewHeight;
-    }
+    TakeSize((sword) viewWidth, (sword) viewHeight);
     Layout();
-    @send self::MSG_VIS_INVALIDATE();
+    @send self::MSG_KL_REDRAW();
 }
 
 @method KContentClass, MSG_META_KBD_CHAR
@@ -3054,19 +3080,19 @@ KeyAt(sword x, sword y, byte *vel)
 {
     sRange = (byte) selection;
     Layout();
-    @call self::MSG_VIS_INVALIDATE();
+    @send self::MSG_KL_REDRAW();
 }
 
 @method KContentClass, MSG_KL_SET_LIGHT
 {
     sLight = (byte) selection;
-    @call self::MSG_VIS_INVALIDATE();
+    @send self::MSG_KL_REDRAW();
 }
 
 @method KContentClass, MSG_KL_SET_COLORS
 {
     sRgb = (selection == COL_RGB);
-    @call self::MSG_VIS_INVALIDATE();
+    @send self::MSG_KL_REDRAW();
 }
 
 @method KContentClass, MSG_KL_SET_VELO
@@ -3078,7 +3104,7 @@ KeyAt(sword x, sword y, byte *vel)
 {
     sShow = (byte) selectedBooleans;
     Layout();
-    @call self::MSG_VIS_INVALIDATE();
+    @send self::MSG_KL_REDRAW();
 }
 
 @method KContentClass, MSG_KL_SET_PEDAL

@@ -88,6 +88,10 @@ static inline void GrRestoreState(GStateHandle g) {}
 static inline void GrDestroyState(GStateHandle g) {}
 static inline void GrApplyTranslation(GStateHandle g, WWFixedAsDWord x, WWFixedAsDWord y) {}
 static inline GStateHandle mock_create_gstate(void) { return 1; }
+typedef struct { sword R_left, R_top, R_right, R_bottom; } Rectangle;
+extern int mockWinW, mockWinH;
+static inline void GrGetWinBounds(GStateHandle g, Rectangle *r) { r->R_left = 0; r->R_top = 0; r->R_right = mockWinW - 1; r->R_bottom = mockWinH - 1; }
+static inline void GrInvalRect(GStateHandle g, sword l, sword t, sword r, sword b) {}
 static inline void mock_noop(void) {}
 static inline dword TimerGetCount(void) { return mockTime; }
 static inline TimerHandle TimerStart(int t, int o, word ticks, int m, word iv, word *id) { return 1; }

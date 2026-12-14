@@ -25,6 +25,7 @@ sig = {
     'MSG_KL_SET_TEMPO': 'void %s(WWFixedAsDWord value)',
     'MSG_KL_SONG_LOADED': 'void %s(word instr)',
     'MSG_KL_KEY': KBD, 'MSG_META_KBD_CHAR': KBD,
+    'MSG_META_CONTENT_VIEW_WIN_OPENED': 'void %s(word viewWidth, word viewHeight, word viewWindow)',
     'MSG_META_CONTENT_VIEW_SIZE_CHANGED': 'void %s(word viewWidth, word viewHeight, word viewWindow)',
     'MSG_META_START_SELECT': MOUSE, 'MSG_META_END_SELECT': MOUSE, 'MSG_META_PTR': MOUSE,
     'MSG_GEN_PROCESS_CLOSE_APPLICATION': 'word %s(void)',
@@ -50,6 +51,7 @@ rep = {
     '@call KPrimary::MSG_GEN_DISPLAY_SET_MAXIMIZED()': 'mockMax = 1',
     '@call KPrimary::MSG_GEN_DISPLAY_SET_NOT_MAXIMIZED()': 'mockMax = 0',
     '@KContent, 1, MSG_KL_TICK': '0, 1, MSG_KL_TICK',
+    '@call self::MSG_VIS_VUP_CREATE_GSTATE()': 'mock_create_gstate()',
 }
 for a, b in rep.items():
     s = s.replace(a, b)
