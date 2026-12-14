@@ -24,6 +24,31 @@
  *
  ***********************************************************************/
 
+/* So liest sich diese Datei:
+ * 1. Konstanten, Datenstrukturen und die drei eigenen Klassen mit
+ *    ihren MSG_...-Nachrichten (KProcessClass fuer den Prozess-Thread,
+ *    KContentClass und KPianoClass fuer die Oberflaeche/UI-Thread).
+ * 2. Ressourcen: Programmsymbol, Texte (StringsUI) und die komplette
+ *    Oberflaeche als @object-Beschreibungen (Menues, Bedienleiste,
+ *    Ansicht). Die @object-Zeilen bauen keine Logik, sie sagen GEOS nur,
+ *    welche Objekte es gibt und welche Nachricht sie wohin schicken.
+ * 3. Gemeinsamer Zustand, dann Klangerzeugung im Prozess-Thread
+ *    (Stimmen, Wellentabellen, Sample-Stream, FM-Ersatz).
+ * 4. MIDI-Dateien lesen/schreiben (ebenfalls Prozess-Thread).
+ * 5. Prozess-Start/-Ende, Einstellungen (GEOS.INI) und die Methoden,
+ *    die Nachrichten der Oberflaeche entgegennehmen.
+ * 6. Zeichnen (Deckel, Notenzeile, Tastatur) und zuletzt die Logik
+ *    der Oberflaeche: Toene, Pedal, Aufnahme/Wiedergabe, Maus, Tasten.
+ * Der eigentliche Ablauf beginnt bei MSG_GEN_PROCESS_OPEN_APPLICATION
+ * (Start), MSG_VIS_DRAW (Zeichnen) und MSG_KP_NOTE (Ton an/aus).
+ * @method bedeutet: Diese Methode beantwortet die genannte Nachricht.
+ * @send schickt eine Nachricht in die Warteschlange (asynchron),
+ * @call ruft sie sofort auf und wartet auf das Ergebnis, @callsuper
+ * gibt die Nachricht an die Oberklasse weiter. Noten sind ueberall
+ * MIDI-Nummern (60 = c', 69 = a'), Anschlagstaerke 0..127, 0 = aus.
+ * Die @include-Zeilen holen GEOS-Klassen (stdapp, Hilfe) und die
+ * C-Schnittstellen fuer Timer, Eingabe, GEOS.INI, Sound, Geode,
+ * Dateien und Standarddialoge. */
 @include <stdapp.goh>
 @include <Objects/helpCC.goh>
 #include <timer.h>
@@ -39,9 +64,15 @@
  *              Konstanten
  ***********************************************************************/
 
+/* Name der Hilfedatei (USERDATA/HELP) und Abschnitt in der GEOS.INI,
+ * unter dem die Einstellungen stehen (siehe ReadSettings). */
 #define HELP_FILE   "Klavier Hilfe"
 #define INI_CAT     "Klavier"
 
+/* Auswahlwerte der Menues, so wie sie die @object-Listen unten als
+ * GII_identifier melden: Farbmodus (16 Farben oder Echtfarben/RGB),
+ * Tonausgabe (Soundkarte mit Samples oder FM-Synthesizer) und
+ * Leuchtfarbe der Tasten (nach Herkunft oder Regenbogen je Ton). */
 #define COL_16      0
 #define COL_RGB     1
 #define OUT_DIGITAL 0
@@ -49,6 +80,17 @@
 #define LIGHT_SRC   0           /* Leuchtfarbe nach Herkunft */
 #define LIGHT_RAIN  1           /* Leuchtfarbe je Ton (Regenbogen) */
 
+/* Klangerzeugung: Abtastrate 11025 Hz, 8 Bit. BLOCK = Abtastwerte je
+ * Steuerschritt (Huellkurve/Tremolo werden nur alle 32 Werte neu
+ * bestimmt, das spart Rechenzeit), CHUNK = Werte je Uebergabe an den
+ * Sample-Stream, LOOKAHEAD = so viele Werte rechnet Pump der Uhr
+ * voraus (768/11025 s, also rund 70 ms Vorlauf). NVOICE = Stimmen
+ * gleichzeitig, NR = Tonlagen mit eigener Wellentabelle (hohe Toene
+ * duerfen weniger Teiltoene haben, siehe BuildWave), ENV_MAX = voller
+ * Huellkurvenpegel in Q16 (32767 mal 65536), HALL_MAX = laengste
+ * Hall-Verzoegerung in Abtastwerten, NFM = Stimmen auf dem
+ * FM-Synthesizer, NO_NOTE = "keine Taste" (255 liegt ausserhalb der
+ * MIDI-Noten 0..127). */
 #define SAMPLE_RATE 11025
 #define BLOCK       32          /* Abtastwerte je Steuerschritt */
 #define CHUNK       256         /* Abtastwerte je Uebergabe an den Stream */
@@ -61,11 +103,16 @@
 #define NO_NOTE     0xff
 
 /* Herkunft eines Tons (Bits in keyState) */
+/* Bits in keyState[]: Wer haelt eine Taste gerade? Maus, Computer-
+ * tastatur oder Wiedergabe (Song). Mehrere Bits koennen zugleich
+ * gesetzt sein; der Ton endet erst, wenn alle loslassen. */
 #define SRC_MOUSE   1
 #define SRC_KBD     2
 #define SRC_SONG    4
 
 /* Tastaturumfang */
+/* Sichtbarer Tastaturumfang aus dem Menue Ansicht: 2 bis 5 Oktaven
+ * oder alle 88 Tasten (RG_88); Layout rechnet daraus lo/hi. */
 #define RG_2        0
 #define RG_3        1
 #define RG_4        2
@@ -73,6 +120,12 @@
 #define RG_88       4
 
 /* Lied: Aufnahme und Wiedergabe */
+/* Lied-Zustand (songMode): nichts, Aufnahme oder Wiedergabe.
+ * MAXEV begrenzt die Ereignisse (Aufnahme wie geladene Datei) auf
+ * 7000, EV_STEP ist die Schrittweite, um die der Speicherblock
+ * waechst. EV_ON/EV_OFF/EV_PEDAL sind bewusst die MIDI-Statusbytes
+ * (0x90/0x80/0xb0), EV_TEMPO (0xff) ist ein interner Platzhalter fuer
+ * Tempowechsel beim Laden und wird vor der Wiedergabe entfernt. */
 #define MODE_IDLE   0
 #define MODE_REC    1
 #define MODE_PLAY   2
@@ -84,9 +137,20 @@
 #define EV_TEMPO    0xff
 
 /* Anzeige: Schalter */
+/* Bits in sShow: Notenzeile zeigen, Akkord-/Notennamen zeigen. */
 #define SHOW_STAFF  1
 #define SHOW_NAMES  2
 
+/* Klangbeschreibung eines Instruments (Werte stehen in instTab in
+ * kdata.goh, erzeugt von tools/gen_data.py). att/d1/d2/rel/mo sind
+ * Schrittweiten je BLOCK: Anstieg, Abfall nach dem Anschlag auf lv
+ * Prozent, langsames Verklingen beim Halten, Ausklang nach dem
+ * Loslassen und Blende von der hellen Anschlag- zur Klangwelle.
+ * ks staffelt die Ausklingzeit nach Tonhoehe, va/vb sagen, wie stark
+ * der Anschlag Lautstaerke bzw. Helligkeit beeinflusst (0 = keine
+ * Dynamik, z. B. Orgel), det ist die Schwebung einer zweiten, leicht
+ * verstimmten Stimme, tdep/tstep das Tremolo, oct verschiebt die
+ * klingende Hoehe in Halbtoenen, gain ist der Grundpegel. */
 typedef struct {
     dword att;                  /* Anstieg je Block (Q16) */
     word  d1;                   /* Abfall nach dem Anschlag */
@@ -104,6 +168,11 @@ typedef struct {
     byte  gain;                 /* Pegel */
 } InstrDef;
 
+/* Ein Ereignis des Lieds (Aufnahme oder geladene MIDI-Datei):
+ * t = Zeit in Millisekunden ab Anfang (beim Laden erst Takt-Ticks,
+ * ParseMidi rechnet sie um), st = EV_ON/EV_OFF/EV_PEDAL/EV_TEMPO,
+ * d1 = Note bzw. Pedal an/aus bzw. hoechstes Tempo-Byte, d2 =
+ * Anschlagstaerke bzw. mittleres Tempo-Byte, d3 = nur Tempo. */
 typedef struct {
     dword t;                    /* Zeit in ms (beim Laden erst Takt-Ticks) */
     byte  st;                   /* EV_ON, EV_OFF, EV_PEDAL, EV_TEMPO */
@@ -112,12 +181,26 @@ typedef struct {
     byte  d3;
 } KEvent;
 
+/* Erzeugte Tabellen (tools/gen_data.py): NINSTR/NH, Phasenschritte,
+ * Frequenzen, Sinus, Begrenzung, Teiltoene harmA/harmB, instTab,
+ * Schluessel-Umrisse clefG/clefF und GM-Programm -> Instrument. */
 @include "kdata.goh"
 
 /***********************************************************************
  *              Klassen
  ***********************************************************************/
 
+/* Prozess-Klasse (laeuft im Prozess-Thread): nimmt alles entgegen,
+ * was Klang und Dateien betrifft, damit die Oberflaeche nicht wartet.
+ * MSG_KP_NOTE: Ton an (vel > 0) oder aus (vel = 0). MSG_KP_PEDAL:
+ * Haltepedal. MSG_KP_ALL_OFF: alles aus (Esc). MSG_KP_PUMP: Timer
+ * sagt "Sample-Stream nachfuellen". MSG_KP_SET_INSTR: Klangwechsel
+ * aus der Oberflaeche. Die drei GEN_ITEM_GROUP_APPLY_MSG sind die
+ * Menue-Auswahlen Ausgabe/Hall/Lautstaerke; GEOS uebergibt dabei die
+ * Auswahl in der Variablen selection. MSG_KP_OPEN/SAVE_MIDI sind die
+ * OK-Knoepfe der Dateidialoge, MSG_KP_OPEN_SELECTED meldet einen
+ * Doppelklick im Oeffnen-Dialog (GEN_FILE_SELECTOR_NOTIFICATION_MSG,
+ * entryFlags sagt, was gewaehlt wurde). */
 @class KProcessClass, GenProcessClass;
     @message void MSG_KP_NOTE(word note, word vel);
     @message void MSG_KP_PEDAL(word on);
@@ -132,6 +215,15 @@ typedef struct {
     @message (GEN_FILE_SELECTOR_NOTIFICATION_MSG) MSG_KP_OPEN_SELECTED;
 @endc;
 
+/* Inhalt der Ansicht (UI-Thread): empfaengt die Bedienleiste und die
+ * Menues Ansicht/Klang. Die APPLY_MSG-Varianten melden Auswahl bzw.
+ * Haken bzw. Zahlenwert (Tempo) in festen Variablen (selection,
+ * selectedBooleans, value). MSG_KL_RECORD/PLAY/STOP/FULLSCREEN sind
+ * Knoepfe, MSG_KL_TICK der 1/60-s-Takt fuer Aufnahme/Wiedergabe,
+ * MSG_KL_PANIC schaltet gespielte Toene aus (Fokusverlust),
+ * MSG_KL_SONG_LOADED meldet eine geladene MIDI-Datei samt Instrument,
+ * MSG_KL_KEY eine weitergeleitete Taste, MSG_KL_REDRAW verlangt ein
+ * vollstaendiges Neuzeichnen. */
 @class KContentClass, VisContentClass;
     @message (GEN_ITEM_GROUP_APPLY_MSG) MSG_KL_SET_INSTRUMENT;
     @message (GEN_ITEM_GROUP_APPLY_MSG) MSG_KL_SET_RANGE;
@@ -154,9 +246,13 @@ typedef struct {
 
 /* Die Spielflaeche selbst: zeichnet, nimmt die Maus und ist so gross wie
  * die Ansicht (ein VisContent ohne Kinder zeichnet in FreeGEOS nicht). */
+/* (Erklaerung steht schon darueber; diese Klasse beantwortet nur
+ * MSG_VIS_DRAW, MSG_VIS_RECALC_SIZE und die Mausnachrichten.) */
 @class KPianoClass, VisClass;
 @endc;
 
+/* Klassendeklarationen fuer den Compiler; neverSaved heisst: Der
+ * Prozess-Zustand wird nicht in eine Datei gespeichert. */
 @classdecl KProcessClass, neverSaved;
 @classdecl KContentClass;
 @classdecl KPianoClass;
@@ -165,8 +261,16 @@ typedef struct {
  *              Programmsymbol, Texte
  ***********************************************************************/
 
+/* Ressourcen-Bereiche: AppResource enthaelt die Anwendung selbst,
+ * ICONRESOURCE die Symbole, StringsUI alle eigenen Texte, Interface
+ * die Oberflaeche und Content die Spielflaeche. @start/@end klammern
+ * je einen Bereich, den GEOS getrennt laden kann. */
 @start AppResource;
 
+/* Die Anwendung: GI_visMoniker ist die Liste der Symbole/Texte fuer
+ * GeoManager und Fenster (gross bis winzig, aus kicon.goh), GI_comp
+ * das Hauptfenster KPrimary, die gcnList meldet das Fenster in der
+ * Fensterliste des Systems an, ATTR_GEN_HELP_FILE nennt die Hilfe. */
 @object GenApplicationClass KApp = {
     GI_visMoniker = list { @KTextMoniker, @KLargeIconMoniker,
                            @KSmallIconMoniker, @KTinyIconMoniker,
@@ -176,15 +280,23 @@ typedef struct {
     ATTR_GEN_HELP_FILE = HELP_FILE;
 }
 
+/* Text-Moniker: der Name, wenn kein Symbol Platz hat. */
 @visMoniker KTextMoniker = "Klavier";
 
 @end AppResource;
 
+/* Symbole und Moellerjaner-Logo als Datenressource (erzeugt). */
 @start ICONRESOURCE, data;
 @include "kicon.goh"
 @include "klogo.goh"
 @end ICONRESOURCE;
 
+/* Alle eigenen Texte als @chunk in einer Datenressource; sie werden
+ * beim Start fest im Speicher gehalten (MemLock), damit STR() sie
+ * jederzeit direkt lesen kann. Felder sind durch | getrennt und
+ * werden mit Field/PutField herausgeschnitten: Klangnamen, Noten-
+ * namen, Grundtoene Dur/Moll, Akkord-Endungen, Intervalle, Status-
+ * worte (Aufnahme/Pedal/Hz/+ Okt.) und die Meldungstexte. */
 @start StringsUI, data;
 
 /* Alle Texte, die das Programm selbst zeichnet oder meldet - im ResEdit
@@ -221,8 +333,19 @@ typedef struct {
  *              Oberflaeche
  ***********************************************************************/
 
+/* Oberflaeche: Hauptfenster mit Menues, Bedienleiste und Ansicht.
+ * GI_comp listet die Kinder, GII_visibility sagt, ob etwas Menue
+ * (GIV_POPUP), Untergruppe (GIV_SUB_GROUP) oder Dialog ist.
+ * GTI_destination/GTI_actionMsg: An dieses Objekt geht beim Anklicken
+ * diese Nachricht. "process" ist der Prozess-Thread, @KContent die
+ * Spielflaeche im UI-Thread. Das Zeichen vor einem Text (z. B. 'f')
+ * ist der unterstrichene Menuebuchstabe. */
 @start Interface;
 
+/* Hauptfenster: Datei-, Klang- und Ansicht-Menue, Bedienleiste,
+ * Spielflaeche-Ansicht und die drei Dialoge. HINT_SIZE_WINDOW_AS_
+ * DESIRED/HINT_CENTER_WINDOW: Wunschgroesse, mittig oeffnen.
+ * ATTR_GEN_HELP_CONTEXT = TOC ist die erste Hilfeseite (F1). */
 @object GenPrimaryClass KPrimary = {
     GI_comp = @KFileMenu, @KSoundMenu, @KViewMenu, @KToolbar, @KView,
               @KAboutDialog, @KOpenDialog, @KSaveDialog;
@@ -233,6 +356,11 @@ typedef struct {
 
 /* ---------- Datei (Beenden fuegt die UI selbst an) ---------- */
 
+/* Datei-Menue: MIDI oeffnen/speichern als Untergruppe plus Info;
+ * ATTR_GEN_INTERACTION_GROUP_TYPE macht es zum Datei-Menue (GEOS
+ * haengt "Beenden" selbst an). Die Knoepfe oeffnen nur die Dialoge
+ * (MSG_GEN_INTERACTION_INITIATE), HINT_TRIGGER_BRINGS_UP_WINDOW sagt
+ * dem System, dass ein Fenster aufgeht. */
 @object GenInteractionClass KFileMenu = {
     GI_comp = @KMidiGroup, @KInfoTrigger;
     GII_visibility = GIV_POPUP;
@@ -262,6 +390,10 @@ typedef struct {
 }
 
 /* Info-Fenster wie bei GeoMoorhuhn lite, Rechner, Metronom und GeoSynthy */
+/* Info-Dialog: modal (GIA_MODAL, blockiert das Hauptfenster), nicht
+ * vom Benutzer direkt aufrufbar (GIA_NOT_USER_INITIATABLE), Kinder
+ * mittig. Zeilen und Logo sind GenGlyphs (nur Anzeige), OK schliesst
+ * mit GA_SIGNAL_INTERACTION_COMPLETE und ist Standardaktion. */
 @object GenInteractionClass KAboutDialog = {
     GI_visMoniker = "Info \237ber Klavier";
     GI_comp = @KAboutLine1, @KAboutLine2, @KAboutLogoGlyph,
@@ -283,6 +415,12 @@ typedef struct {
 }
 
 /* MIDI-Datei oeffnen */
+/* Oeffnen-Dialog (GIT_COMMAND): Dateiauswahl plus OK/Abbrechen.
+ * KOpenSel zeigt Ordner und Nicht-GEOS-Dateien mit Maske *.MID,
+ * startet im Dokumentordner (SP_DOCUMENT) und meldet Doppelklicks
+ * an den Prozess (MSG_KP_OPEN_SELECTED). OK schickt MSG_KP_OPEN_MIDI
+ * an den Prozess, Abbrechen verwirft (IC_DISMISS). Die 10 ist die
+ * Zahl der sichtbar gelisteten Dateien. */
 @object GenInteractionClass KOpenDialog = {
     GI_visMoniker = "MIDI-Datei \232ffnen";
     GI_comp = @KOpenSel, @KOpenOK, @KOpenCancel;
@@ -314,6 +452,12 @@ typedef struct {
 }
 
 /* Aufnahme speichern - aufgebaut wie im PDF-Betrachter */
+/* Speichern-Dialog: Ordnerwahl (Dateien nur zur Ansicht, FSA_SHOW_
+ * FILES_DISABLED, 8 Zeilen), Namensfeld und OK/Abbrechen. Das
+ * Namensfeld erlaubt nur DOS-Namen 8.3, macht Grossbuchstaben,
+ * hoechstens 12 Zeichen, schaltet OK erst bei Text frei und hat den
+ * Anfangs-Fokus (HINT_DEFAULT_FOCUS); 14 ist die Breite in Zeichen.
+ * OK meldet MSG_KP_SAVE_MIDI an den Prozess. */
 @object GenInteractionClass KSaveDialog = {
     GI_visMoniker = "Aufnahme als MIDI-Datei speichern";
     GI_comp = @KSaveSel, @KSaveName, @KSaveOK, @KSaveCancel;
@@ -357,6 +501,12 @@ typedef struct {
 
 /* ---------- Klang ---------- */
 
+/* Klang-Menue: Hall, Lautstaerke, Anschlag der Computertastatur und
+ * Ausgabe. Jede Liste ist eine GenItemGroup: genau eine Auswahl,
+ * GIGI_selection ist der Anfangswert, GIGI_destination/applyMsg
+ * sagen, wer die Aenderung erfaehrt; GII_identifier ist der Wert,
+ * der dabei als selection ankommt. Hall/Lautstaerke/Ausgabe gehen
+ * an den Prozess (Klang), Anschlag an die Oberflaeche (Tasten). */
 @object GenInteractionClass KSoundMenu = {
     GI_visMoniker = 'K', "Klang";
     GI_comp = @KHallMenu, @KVolMenu, @KVeloMenu, @KOutGroup;
@@ -431,6 +581,9 @@ typedef struct {
 
 /* ---------- Ansicht ---------- */
 
+/* Ansicht-Menue: Vollbild-Knopf, Tastaturumfang, Haken fuer
+ * Notenzeile/Namen (GenBooleanGroup, beide anfangs an), Leuchtfarbe
+ * und Farbmodus. Alles geht an @KContent, weil nur gezeichnet wird. */
 @object GenInteractionClass KViewMenu = {
     GI_visMoniker = 'A', "Ansicht";
     GI_comp = @KFullTrigger, @KRangeMenu, @KShowGroup, @KLightGroup,
@@ -512,6 +665,13 @@ typedef struct {
 
 /* ---------- Bedienleiste ---------- */
 
+/* Bedienleiste: Klang-Auswahl, Pedal-Haken, Aufnahme/Abspielen/
+ * Stopp und Tempo-Zahl. Hints: waagerecht, Kinder senkrecht mittig,
+ * volle Breite und gleichmaessig verteilt. Die Klangliste zeigt nur
+ * die aktuelle Auswahl (DISPLAY_CURRENT_SELECTION) und bleibt klein
+ * (MINIMIZE_SIZE); ihr Rahmen KInstrBox traegt die Beschriftung
+ * "Klang:" links. Pedal ist ein einzelner Haken (identifier 1),
+ * Tempo ein GenValue 25..200 Prozent, Anfang 100, Schritt 5. */
 @object GenInteractionClass KToolbar = {
     GI_comp = @KInstrBox, @KPedalGroup, @KRecTrigger, @KPlayTrigger,
               @KStopTrigger, @KTempoValue;
@@ -585,6 +745,11 @@ typedef struct {
 
 /* ---------- Spielflaeche: waechst mit dem Fenster ---------- */
 
+/* Ansicht der Spielflaeche: Inhalt ist KContent, fokussierbar und
+ * bekommt alle Tastaturzeichen (GVA_SEND_ALL_KBD_CHARS, auch F1/F11
+ * und Pfeile). Hintergrund schwarz, waechst mit dem Fenster;
+ * Anfangsgroesse 616x330, Mindestgroesse 300x140 Bildpunkte.
+ * HINT_DEFAULT_FOCUS/TARGET: Tastatur geht anfangs hierher. */
 @object GenViewClass KView = {
     GVI_content = @KContent;
     GVI_attrs = @default | GVA_FOCUSABLE | GVA_SEND_ALL_KBD_CHARS;
@@ -599,6 +764,9 @@ typedef struct {
 
 @end Interface;
 
+/* Inhalt der Ansicht: KContent ist so breit/hoch wie die Ansicht
+ * (VCNA_SAME_WIDTH/HEIGHT_AS_VIEW) und enthaelt nur KPiano, das
+ * eigentliche Zeichenobjekt ohne eigene Kinder. */
 @start Content;
 
 @object KContentClass KContent = {
@@ -616,6 +784,14 @@ typedef struct {
  *              Gemeinsamer Zustand (beide Threads lesen)
  ***********************************************************************/
 
+/* Gemeinsame Einstellungen: beide Threads lesen sie, geschrieben
+ * werden sie je nach Menue im UI- oder Prozess-Thread. sInstr Klang
+ * 0..11, sRgb Echtfarben ja/nein, sOut Ausgabe, sHall Hallstufe
+ * 0..3, sVol Lautstaerke 30/50/75/100, sVelo Anschlagstufe der
+ * Computertastatur 0..2, sRange Tastaturumfang, sShow Anzeige-
+ * Haken, sLight Leuchtfarbe, sKbBase MIDI-Note der Taste Y (48 = c,
+ * immer ein c), sTempo Wiedergabe-Tempo in Prozent. Die Anfangs-
+ * werte gelten nur, bis ReadSettings die GEOS.INI gelesen hat. */
 static byte    sInstr;              /* Instrument 0..NINSTR-1 */
 static byte    sRgb = 1;
 static byte    sOut = OUT_DIGITAL;
@@ -629,19 +805,39 @@ static byte    sKbBase = 48;        /* Note der Taste Y (c) */
 static word    sTempo = 100;
 
 /* Lied (Aufnahme oder geladene MIDI-Datei) - immer nur ein Thread daran */
+/* Das Lied: Ereignisse in einem verschiebbaren Speicherblock
+ * (MemHandle; vor jedem Zugriff MemLock, danach MemUnlock, weil GEOS
+ * den Block sonst verschieben/auslagern darf). nEv = Anzahl,
+ * capEv = Platz im Block, songName = Dateiname oder "Aufnahme",
+ * songMode = MODE_... Nur ein Thread arbeitet jeweils daran:
+ * Aufnahme/Wiedergabe im UI-Thread, Laden/Speichern im Prozess. */
 static MemHandle hSong;
 static word    nEv;
 static word    capEv;
 static char    songName[40];
 static byte    songMode;            /* MODE_..., nur der UI-Thread aendert */
 
+/* STR(Chunk) liefert den Textzeiger eines StringsUI-Chunks; gueltig,
+ * weil die Ressource beim Start mit MemLock festgehalten wird. */
 #define STR(o)  ((char *) LMemDeref(o))
 
 /***********************************************************************
  *              Klangerzeugung (Prozess-Thread)
  ***********************************************************************/
 
+/* Klangerzeugung im eigenen Codesegment (SynthCode), damit der
+ * Speicher in GEOS in handlichen Stuecken liegt. */
 #pragma code_seg("SynthCode")
+/* Eine klingende Stimme (bis zu NVOICE): on frei/belegt, note Taste,
+ * down Taste noch gedrueckt (sonst haelt nur das Pedal), st Stufe
+ * der Huellkurve (1 Anstieg, 2 Halten, 3 Ausklang), rng Tonlage/
+ * Wellentabelle, amp0 Anschlagpegel. ph/inc und ph2/inc2 sind Phase
+ * und Phasenschritt der beiden Wellen (zweite nur bei Schwebung);
+ * die oberen 8 Bit der Phase sind der Tabellenindex. env ist der
+ * Huellkurvenpegel in Q16, lev das langsame Verklingen (Q15),
+ * mor die Blende hell -> Klang (Q15), cD1/cD2/cRel die je Ton
+ * gestaffelten Abfall-Schritte, age die Startreihenfolge (aelteste
+ * Stimme wird notfalls gestohlen). */
 
 typedef struct {
     byte   on;                      /* 0 frei */
@@ -658,6 +854,14 @@ typedef struct {
     word   age;
 } Voice;
 
+/* Wellentabellen: waveA hell (Anschlag), waveB Klang, je Tonlage
+ * 256 Werte; wacc ist der Rechenpuffer beim Bauen. voice[] die
+ * Stimmen, ageCnt zaehlt Starts, pedal der Pedalzustand, tremPh die
+ * Tremolo-Phase, mix der 32-Bit-Mischpuffer je BLOCK, outBuf der
+ * fertige 8-Bit-Abschnitt, comb1/comb2 die Hall-Verzoegerungen mit
+ * lp1/lp2 (letzter Wert, Daempfung) und hp1/hp2 (Schreibposition),
+ * tailBlocks die noch zu rechnende Hall-/Ausklingzeit in Bloecken,
+ * wenn keine Stimme mehr klingt. */
 static sbyte   waveA[NR][256];
 static sbyte   waveB[NR][256];
 static sdword  wacc[256];
@@ -673,13 +877,27 @@ static word    hp1, hp2;
 static word    tailBlocks;
 
 /* hoechster Teilton je Tonlage (unter 5,4 kHz) */
+/* Hoechster Teilton je Tonlage: tiefe Lage NH = 24, dann 21/10/5/2/1,
+ * damit kein Teilton ueber die halbe Abtastrate (5,4 kHz) geraet und
+ * als falscher Ton zurueckklappt (Aliasing). */
 static const byte rangeH[NR] = { NH, 21, 10, 5, 2, 1 };
 /* Hall: Laenge 1, Laenge 2, Rueckkopplung, Anteil */
+/* Hallstufen ohne/Zimmer/Saal/Kirche: zwei Verzoegerungslaengen in
+ * Abtastwerten (347..1873, also etwa 31..170 ms), Rueckkopplung und
+ * Hallanteil, beide in 512teln (siehe RenderChunk). Stufe 0 hat
+ * Laenge 1 und Anteil 0, wird aber gar nicht erst gerechnet. */
 static const word hallTab[4][4] = {
     { 1, 1, 0, 0 }, { 347, 461, 150, 80 }, { 797, 1031, 185, 100 },
     { 1499, 1873, 214, 120 }
 };
 
+/* Sample-Stream der Soundkarte: hStream Handle (0 = keine Karte),
+ * dacOn Stream eingeschaltet, timerPending/hTimer/timerId der
+ * einmalige Pump-Timer, t0 Startzeit in Uhr-Ticks (1/60 s), sent
+ * bisher geschickte Abtastwerte, idleTicks Leerlaufzaehler bis zum
+ * Abschalten. Darunter der FM-Ersatz: hFm[] Noten-Handles, fmNote[]
+ * Note je Stimme (NO_NOTE = frei), fmDown[] Taste noch gedrueckt,
+ * nFm vorhandene Stimmen, fmNext naechstes Opfer beim Stehlen. */
 static MemHandle hStream;
 static Boolean   dacOn;
 static Boolean   timerPending;
@@ -694,6 +912,9 @@ static byte      fmDown[NFM];
 static byte      nFm;
 static byte      fmNext;
 
+/* Tonlage 0..5 einer klingenden Note: je Oktave ab Note 48 eine
+ * Lage hoeher; bestimmt, welche Wellentabelle (Teiltonzahl) gilt.
+ * Rueckgabe ist der Index in waveA/waveB und rangeH. */
 static byte
 RangeOf(word n)
 {
@@ -706,6 +927,10 @@ RangeOf(word n)
 }
 
 /* Note -> Phasenschritt je Abtastwert */
+/* Phasenschritt je Abtastwert fuer Note n: incTab enthaelt die
+ * Schritte einer hohen Oktave, je Oktave tiefer wird halbiert
+ * (>> (9 - n/12)); Noten ueber 119 werden gekappt. Die Phase ist
+ * 32 Bit, ein voller Umlauf ist eine Wellenperiode. */
 static dword
 NoteInc(word n)
 {
@@ -716,6 +941,11 @@ NoteInc(word n)
 /* Wellentabellen eines Instruments: je Tonlage nur so viele Teiltoene,
  * wie unter die halbe Abtastrate passen. Alle Lagen mit dem Massstab der
  * tiefsten Lage, damit der Klang ueber die Tastatur gleich laut bleibt. */
+/* Baut die Wellentabellen eines Instruments aus den Teilton-
+ * Staerken harm[] (NH Werte) in dst[NR][256]. Je Tonlage nur so
+ * viele Teiltoene, wie unter die halbe Abtastrate passen. Alle
+ * Lagen nutzen den Massstab der tiefsten Lage, damit der Klang
+ * ueber die Tastatur gleich laut bleibt. Schreibt nur dst/wacc. */
 static void
 BuildWave(const byte *harm, sbyte (*dst)[256])
 {
@@ -723,6 +953,10 @@ BuildWave(const byte *harm, sbyte (*dst)[256])
     sdword peak = 1, v, scale = 1;
     byte   a, ph;
 
+    /* Jede Tonlage einzeln summieren: Teiltoene als Sinuswerte aus
+     * sin256 (Amplitude 4096), Phase je Teilton gestreut (h*h*23,
+     * Grundton ohne Versatz), damit sich die Spitzen nicht alle am
+     * selben Punkt addieren. */
     for (r = 0; r < NR; r++) {
         nh = rangeH[r];
         memset(wacc, 0, sizeof(wacc));
@@ -735,6 +969,9 @@ BuildWave(const byte *harm, sbyte (*dst)[256])
                 wacc[k] += (sdword) a * sin256[(byte) (k * h + ph)];
             }
         }
+        /* Nur in der tiefsten Lage den Spitzenwert messen und daraus
+         * den gemeinsamen Massstab bilden: Spitze/120, damit die
+         * Tabelle etwa -120..120 fuellt (8-Bit-Bereich mit Reserve). */
         if (r == 0) {
             for (k = 0; k < 256; k++) {
                 v = wacc[k] < 0 ? -wacc[k] : wacc[k];
@@ -743,6 +980,8 @@ BuildWave(const byte *harm, sbyte (*dst)[256])
             scale = peak / 120 + 1;
         }
         for (k = 0; k < 256; k++) {
+        /* Skalieren und hart auf -127..127 begrenzen (hoehere Lagen
+         * haben weniger Teiltoene und bleiben unter der Spitze). */
             v = wacc[k] / scale;
             if (v > 127) v = 127;
             if (v < -127) v = -127;
@@ -751,6 +990,8 @@ BuildWave(const byte *harm, sbyte (*dst)[256])
     }
 }
 
+/* Alle Stimmen sofort stumm schalten (Klang-/Ausgabewechsel);
+ * der Hall klingt noch ueber tailBlocks aus. */
 static void
 SilenceAll(void)
 {
@@ -758,6 +999,8 @@ SilenceAll(void)
     for (i = 0; i < NVOICE; i++) voice[i].on = 0;
 }
 
+/* Klang i (0..NINSTR-1, sonst 0) uebernehmen: Stimmen aus, sInstr
+ * setzen und beide Wellentabellen neu bauen (Anschlag hell, Klang). */
 static void
 SetInstrument(word i)
 {
@@ -768,6 +1011,8 @@ SetInstrument(word i)
     BuildWave(harmB[i], waveB);
 }
 
+/* Abfall-Schritt c mit Faktor f/64 staffeln (f = 64 heisst
+ * unveraendert), Ergebnis auf 32767 begrenzt (Q15-Schritt). */
 static word
 Scaled(word c, word f)
 {
@@ -775,6 +1020,10 @@ Scaled(word c, word f)
     return (word) (v > 32767 ? 32767 : v);
 }
 
+/* Stimme fuer Note mit Anschlag vel (1..127) starten oder neu
+ * anschlagen. Waehlt eine Stimme (gleich, frei oder gestohlen),
+ * setzt Hoehe, Pegel, Blende und gestaffelte Abfaelle aus instTab
+ * und verlaengert die Hall-Nachlaufzeit. Prozess-Thread. */
 static void
 VcStart(word note, word vel)
 {
@@ -789,6 +1038,9 @@ VcStart(word note, word vel)
         if (voice[i].on && voice[i].note == note) { v = &voice[i]; again = TRUE; break; }
     }
     if (!v) {
+        /* Freie Stimme: Phase auf 0, Schwebungs-Stimme eine viertel
+         * Periode versetzt (0x40000000 = 1/4 von 2^32), damit sie
+         * nicht gleichphasig mit der Hauptstimme laeuft. */
         for (i = 0; i < NVOICE; i++) {
             if (!voice[i].on) { v = &voice[i]; v->ph = 0; v->ph2 = 0x40000000UL; break; }
         }
@@ -805,6 +1057,10 @@ VcStart(word note, word vel)
             }
         }
     }
+    /* Klingende Hoehe = Taste plus Oktavlage des Klangs, auf den
+     * gueltigen Bereich 12..119 begrenzt; v->note bleibt die Taste,
+     * damit Loslassen und Anzeige stimmen. inc2 ist der leicht
+     * verstimmte Schritt der Schwebung (det/4096 mehr), 0 = keine. */
     snd = (word) ((sword) note + in->oct);
     if ((sword) snd < 12) snd = 12;
     if (snd > 119) snd = 119;
@@ -813,16 +1069,28 @@ VcStart(word note, word vel)
     v->inc2 = in->det ? v->inc + (v->inc >> 12) * in->det : 0;
     v->rng = RangeOf(snd);
     if (vel > 127) vel = 127;
+    /* Anschlagdynamik: va Prozent des Abstands zu 127 wirken auf den
+     * Pegel (va = 0: immer voll, Orgel/Cembalo). amp0 liegt zwischen
+     * linear und quadratisch. mor startet umso weiter von der
+     * Klangwelle weg (heller), je kraeftiger und je groesser vb ist;
+     * 258 ist nur der Massstab auf den Q15-Bereich 0..32767. */
     a = 127 - (in->va * (127 - vel)) / 100;
     v->amp0 = (byte) ((a * a / 127 + a) / 2);   /* zwischen linear und quadratisch */
     v->mor = (word) (((dword) (127 - vel) * in->vb * 258) / 100);
     if (v->mor > 32767) v->mor = 32767;
+    /* Neuer Ton steigt von 0 an, neu angeschlagener laeuft ohne
+     * Knacken aus dem aktuellen Pegel weiter. lev startet voll,
+     * age merkt die Reihenfolge fuer spaeteres Stehlen. */
     if (!again) v->env = 0;
     v->st = 1;
     v->lev = 32767;
     v->down = 1;
     v->on = 1;
     v->age = ++ageCnt;
+    /* Tastenstaffel: Abfall-Schritte um Note 60 (c') zentriert;
+     * hoehere Toene bekommen groessere Schritte (klingen kuerzer),
+     * tiefere kleinere, begrenzt auf 24..255 (64 = unveraendert).
+     * tailBlocks: mit Hall 1300 Bloecke (rund 3,8 s), sonst 40. */
     ks = 64 + (sword) (((sword) in->ks * ((sword) note - 60)) / 32);
     if (ks < 24) ks = 24;
     if (ks > 255) ks = 255;
@@ -833,6 +1101,8 @@ VcStart(word note, word vel)
     tailBlocks = sHall ? 1300 : 40;
 }
 
+/* Taste losgelassen: down loeschen; ohne Pedal geht die Stimme in
+ * den Ausklang (Stufe 3), mit Pedal klingt sie gehalten weiter. */
 static void
 VcStop(word note)
 {
@@ -845,6 +1115,8 @@ VcStop(word note)
     }
 }
 
+/* Pedalzustand setzen; beim Loslassen gehen alle Stimmen, deren
+ * Taste nicht mehr gedrueckt ist, in den Ausklang. */
 static void
 PedalSet(Boolean on)
 {
@@ -857,12 +1129,20 @@ PedalSet(Boolean on)
 }
 
 /* Steuerung je Block; liefert die Lautstaerke 0..255 */
+/* Huellkurve einer Stimme einen BLOCK weiterschalten und die
+ * Lautstaerke 0..255 fuer diesen Block liefern. Veraendert env,
+ * lev, mor, st und schaltet die Stimme am Ende aus (on = 0). */
 static word
 VoiceControl(Voice *v, const InstrDef *in)
 {
     sdword tgt;
     dword  a;
 
+    /* Stufe 1: Anstieg um att je Block bis ENV_MAX, dann Halten.
+     * Stufe 2: env naehert sich der Haltestufe lv Prozent (Schritt
+     * cD1, als Anteil der Differenz), lev verklingt langsam (cD2).
+     * Stufe 3 (default): Ausklang mit cRel; unter Pegel 24 (von
+     * 32767) ist die Stimme fertig und wird freigegeben. */
     switch (v->st) {
     case 1:
         if ((dword) (ENV_MAX - v->env) <= in->att) {
@@ -887,6 +1167,9 @@ VoiceControl(Voice *v, const InstrDef *in)
         }
         break;
     }
+    /* Blende hell -> Klang: mor naehert sich 32767 (nur Klangwelle).
+     * Lautstaerke = Huellkurve mal lev mal Anschlagpegel, auf
+     * 0..254 skaliert (>> 14 statt >> 15, weil amp0 bis 127 geht). */
     if (in->mo) v->mor += (word) (((dword) (32767 - v->mor) * in->mo) >> 15);
     a = ((dword) (v->env >> 16) * v->lev) >> 15;
     a = (a * v->amp0) >> 14;                    /* 0..254 */
@@ -894,6 +1177,10 @@ VoiceControl(Voice *v, const InstrDef *in)
 }
 
 /* Ein Abschnitt von CHUNK Abtastwerten nach outBuf */
+/* Einen Abschnitt von CHUNK Abtastwerten nach outBuf mischen:
+ * je BLOCK Huellkurven/Tremolo steuern, alle Stimmen summieren,
+ * Hall dazu, weich begrenzen und als 8-Bit-PCM (128 = Ruhe) ablegen.
+ * Veraendert Stimmen, Tremolo-Phase, Hallpuffer und tailBlocks. */
 static void
 RenderChunk(void)
 {
@@ -907,15 +1194,25 @@ RenderChunk(void)
     word   L1 = hallTab[sHall][0], L2 = hallTab[sHall][1];
     word   g = hallTab[sHall][2], wet = hallTab[sHall][3];
 
+    /* Gesamtpegel aus Lautstaerke (Prozent) und Klang-Grundpegel;
+     * L1/L2/g/wet sind die Hallwerte der gewaehlten Stufe. */
     gv = ((sdword) sVol * in->gain) / 100;
     for (b = 0; b < CHUNK / BLOCK; b++) {
         memset(mix, 0, sizeof(mix));
         /* Tremolo (alle Stimmen gemeinsam) */
+        /* Tremolo: gemeinsame Lautstaerke-Schwankung aller Stimmen;
+         * sin256 liefert -4096..4096, +4096 macht 0..8192, tdep ist
+         * die Tiefe in Prozent (3200 = Massstab auf 0..256). */
         tw = 0;
         if (in->tdep) {
             tremPh += in->tstep;
             tw = (word) ((((sdword) sin256[tremPh >> 8] + 4096) * in->tdep) / 3200);
         }
+        /* Alle Stimmen dieses Blocks: Steuerung, Tremolo-Abzug und
+         * bei Schwebung halber Pegel je Teilstimme. m ist die Blende
+         * 0..255; ab 252 gilt die Klangwelle allein (tA = tB), sonst
+         * wird je Abtastwert zwischen Anschlag- und Klangwelle
+         * gemischt. Tabellenindex sind die oberen 8 Bit der Phase. */
         active = 0;
         for (n = 0; n < NVOICE; n++) {
             v = &voice[n];
@@ -939,6 +1236,8 @@ RenderChunk(void)
                 mix[i] += (sdword) (s * (sword) amp);
             }
             v->ph = ph;
+            /* Zweite, leicht verstimmte Stimme mit eigener Phase
+             * dazuaddieren (Schwebung bei Akkordeon/Streichern). */
             if (in->det) {
                 ph2 = v->ph2;
                 inc2 = v->inc2;
@@ -951,9 +1250,16 @@ RenderChunk(void)
                 v->ph2 = ph2;
             }
         }
+        /* Klingt nichts mehr, laeuft nur noch die Hall-Nachlaufzeit. */
         if (!active && tailBlocks) tailBlocks--;
 
         for (i = 0; i < BLOCK; i++, o++) {
+            /* Mischung auf Ausgangspegel bringen (die Schiebeweiten
+             * sind der fest verdrahtete Massstab dafuer; eine genaue
+             * Herleitung steht nicht im Code). Hall: zwei Kammfilter
+             * (Verzoegerung mit Rueckkopplung g/512, der letzte Wert
+             * lp daempft), begrenzt auf +-4000 gegen Aufschaukeln;
+             * der Hallanteil wet/512 kommt zum Direktsignal dazu. */
             x = ((mix[i] >> 6) * gv) >> 9;
             if (sHall) {
                 c1 = comb1[hp1];
@@ -972,6 +1278,10 @@ RenderChunk(void)
                 if (++hp2 >= L2) hp2 = 0;
                 x += (((sdword) c1 + c2) * (sdword) wet) >> 9;
             }
+            /* Weiche Begrenzung ueber clipTab (512 Werte): ab 1024
+             * volle Aussteuerung 127, darunter der Tabellenwert fuer
+             * x/2; negativ gespiegelt. +128 macht 8-Bit-PCM ohne
+             * Vorzeichen. */
             if (x >= 0) {
                 y = (x >= 1024) ? 127 : clipTab[(word) x >> 1];
             } else {
@@ -982,6 +1292,8 @@ RenderChunk(void)
     }
 }
 
+/* TRUE, solange eine Stimme klingt oder der Hall noch nachlaeuft;
+ * steuert, ob Pump weiterrechnen und der Stream anbleiben muss. */
 static Boolean
 Running(void)
 {
@@ -990,6 +1302,9 @@ Running(void)
     return tailBlocks != 0;
 }
 
+/* Einmaligen Timer in ticks (1/60 s) auf MSG_KP_PUMP an den eigenen
+ * Prozess stellen, falls nicht schon einer laeuft; timerPending
+ * verhindert doppelte Timer, hTimer/timerId dienen zum Stoppen. */
 static void
 ArmPump(word ticks)
 {
@@ -1001,6 +1316,10 @@ ArmPump(word ticks)
     }
 }
 
+/* Sample-Stream einschalten (11025 Hz), falls vorhanden und aus;
+ * merkt Startzeit t0 und setzt den Zaehler geschickter Werte zurueck.
+ * Schlaegt das Einschalten fehl, bleibt dacOn FALSE und es bleibt
+ * still (FM wird nur gewaehlt, wenn gar kein Stream da ist). */
 static void
 StreamOn(void)
 {
@@ -1015,6 +1334,7 @@ StreamOn(void)
     }
 }
 
+/* Sample-Stream ausschalten, falls er laeuft (Handle bleibt). */
 static void
 StreamOff(void)
 {
@@ -1025,6 +1345,9 @@ StreamOff(void)
 }
 
 /* Abtastwerte nachschieben, bis wir LOOKAHEAD vor der Uhr sind */
+/* Abtastwerte nachschieben, bis LOOKAHEAD Werte vor der Uhr
+ * gerechnet sind; danach per Timer weitermachen oder nach rund
+ * 3 s Leerlauf den Stream abschalten. Prozess-Thread. */
 static void
 Pump(void)
 {
@@ -1032,12 +1355,21 @@ Pump(void)
     SampleFormatDescription sfd;
 
     if (!dacOn) return;
+    /* Faellige Abtastwerte seit Start: Ticks (1/60 s) mal 11025/60
+     * = 735/4. Ist sent weit zurueck (Luecke, z. B. nach Pause),
+     * neu ansetzen statt alte Stille nachzurechnen. sfd beschreibt
+     * das Format fuer die Soundkarte: 8-Bit-PCM, 11025 Hz,
+     * DACPF_CATENATE haengt Abschnitte nahtlos aneinander. */
     due = (TimerGetCount() - t0) * 735UL / 4;   /* 11025 / 60 je Tick */
     if (sent + 2048 < due) sent = due;          /* Luecke: neu ansetzen */
     sfd.SFD_manufact = MANUFACTURER_ID_GEOWORKS;
     sfd.SFD_format = 0;                         /* 8-Bit-PCM */
     sfd.SFD_rate = SAMPLE_RATE;
     sfd.SFD_playFlags = DACPF_CATENATE;
+    /* Abschnitte rechnen und uebergeben, solange etwas klingt und
+     * der Vorlauf nicht erreicht ist; dann Timer fuer den naechsten
+     * Tick (1) stellen. Klingt nichts, noch 90 mal alle 2 Ticks
+     * (rund 3 s) bereithalten, dann Stream aus. */
     while (Running() && sent < due + LOOKAHEAD) {
         RenderChunk();
         SoundPlayToSampleStream(hStream, (const word *) outBuf, CHUNK, &sfd);
@@ -1055,6 +1387,8 @@ Pump(void)
 
 /* ---- ohne Soundkarte: FM-Synthesizer / PC-Lautsprecher ---- */
 
+/* General-MIDI-Klang je Instrument fuer den FM-Synthesizer bzw.
+ * PC-Lautsprecher, in derselben Reihenfolge wie die Klangliste. */
 static const InstrumentPatch fmPatch[NINSTR] = {
     IP_ACOUSTIC_GRAND_PIANO, IP_ELECTRIC_PIANO_1, IP_HARPSICHORD,
     IP_CHURCH_ORGAN, IP_DRAWBAR_ORGAN, IP_REED_ORGAN, IP_ACCORDION,
@@ -1062,6 +1396,7 @@ static const InstrumentPatch fmPatch[NINSTR] = {
     IP_ORCHESTRAL_HARP
 };
 
+/* FM-Stimme i stoppen und als frei markieren, falls sie klingt. */
 static void
 FmStop(word i)
 {
@@ -1071,6 +1406,9 @@ FmStop(word i)
     }
 }
 
+/* Note auf dem FM-Synthesizer anschlagen: Stimme waehlen (gleiche
+ * Note, freie oder reihum gestohlene), Frequenz und Pegel setzen
+ * und spielen. Ohne FM-Stimmen (nFm = 0) geschieht nichts. */
 static void
 FmOn(word note, word vel)
 {
@@ -1078,6 +1416,9 @@ FmOn(word note, word vel)
     dword inc;
 
     if (!nFm) return;
+    /* Stimmenwahl: erst dieselbe Note (neu anschlagen), dann eine
+     * freie, sonst reihum die naechste stehlen (fmNext). NFM heisst
+     * hier "noch keine gefunden". */
     k = NFM;
     for (i = 0; i < nFm; i++) if (fmNote[i] == note) { k = i; break; }
     if (k == NFM) for (i = 0; i < nFm; i++) if (fmNote[i] == NO_NOTE) { k = i; break; }
@@ -1086,6 +1427,12 @@ FmOn(word note, word vel)
         fmNext = (byte) ((fmNext + 1) % nFm);
     }
     FmStop(k);
+    /* Frequenz in Hz aus dem Phasenschritt zurueckrechnen
+     * (Schritt/2^32 mal Abtastrate, in zwei Haelften gegen Ueberlauf),
+     * mindestens 20 Hz. Pegel 0x5000 + vel*0x100, Dauer 30000 ms
+     * (praktisch bis zum Stoppen), Klang aus fmPatch. SP_STANDARD
+     * und 125 sind Abspielart/Lautstaerke der GEOS-Sound-API; ihre
+     * genaue Herkunft steht nicht im Code. */
     inc = NoteInc(note);
     hz = (word) (((inc >> 16) * 11025UL) >> 16);
     if (hz < 20) hz = 20;
@@ -1096,6 +1443,8 @@ FmOn(word note, word vel)
     fmDown[k] = 1;
 }
 
+/* Taste losgelassen (FM): down loeschen; ohne Pedal sofort stoppen,
+ * mit Pedal klingt die Stimme weiter (FmPedal stoppt sie spaeter). */
 static void
 FmOff(word note)
 {
@@ -1108,6 +1457,8 @@ FmOff(word note)
     }
 }
 
+/* Nach Pedalwechsel: Ist das Pedal oben, alle FM-Stimmen stoppen,
+ * deren Taste nicht mehr gedrueckt ist. */
 static void
 FmPedal(void)
 {
@@ -1116,6 +1467,7 @@ FmPedal(void)
     for (i = 0; i < nFm; i++) if (!fmDown[i]) FmStop(i);
 }
 
+/* Alle FM-Stimmen stoppen (Klangwechsel, Esc, Ende). */
 static void
 FmAllOff(void)
 {
@@ -1123,12 +1475,17 @@ FmAllOff(void)
     for (i = 0; i < nFm; i++) FmStop(i);
 }
 
+/* TRUE, wenn statt der Soundkarte der FM-Synthesizer spielen soll:
+ * so gewaehlt oder gar kein Sample-Stream vorhanden. */
 static Boolean
 UseFm(void)
 {
     return sOut == OUT_SYNTH || !hStream;
 }
 
+/* Ton an/aus an die gewaehlte Ausgabe verteilen (vel = 0 heisst
+ * aus). Digital: Stimme starten, Stream ggf. einschalten und
+ * sofort pumpen, damit der Ton ohne Timer-Verzug beginnt. */
 static void
 NoteEvent(word note, word vel)
 {
@@ -1146,6 +1503,10 @@ NoteEvent(word note, word vel)
     }
 }
 
+/* Klang beim Start vorbereiten: Instrument und Wellentabellen,
+ * Sample-Stream anfordern, falls eine Soundkarte da ist, und bis
+ * zu NFM FM-Stimmen anfordern (mindestens eine versuchen, auch
+ * wenn der Treiber 0 meldet: PC-Lautsprecher). */
 static void
 SoundInit(void)
 {
@@ -1155,6 +1516,8 @@ SoundInit(void)
 
     SetInstrument(sInstr);
     hStream = NullHandle;
+    /* Sample-Treiber fragen; ohne Stimmen oder bei Fehler bleibt
+     * hStream leer und UseFm waehlt den FM-Weg. */
     SoundSampleDriverInfo(&voices, &cap);
     if (voices) {
         if (SoundAllocSampleStream(&hStream) != SOUND_ERROR_NO_ERRORS) {
@@ -1162,6 +1525,9 @@ SoundInit(void)
         }
     }
     voices = 0;
+    /* FM-Treiber fragen, Stimmenzahl auf NFM begrenzen und jede
+     * Stimme mit einem Platzhalter-Ton (440 Hz, 100 ms) anfordern;
+     * bei Fehler bricht die Schleife ab, nFm zaehlt die gueltigen. */
     SoundSynthDriverInfo(&voices, &fmt, &cap);
     if (voices > NFM) voices = NFM;
     if (voices == 0) voices = 1;
@@ -1175,6 +1541,8 @@ SoundInit(void)
     }
 }
 
+/* Klang beim Ende abbauen: Pump-Timer stoppen, Stream aus und
+ * freigeben, alle FM-Stimmen stoppen und freigeben. */
 static void
 SoundExit(void)
 {
@@ -1200,6 +1568,12 @@ SoundExit(void)
  *              MIDI-Dateien lesen und schreiben (Prozess-Thread)
  ***********************************************************************/
 
+/* MIDI-Lesen/-Schreiben im eigenen Codesegment, Prozess-Thread.
+ * mf ist die offene Datei, fbuf der 512-Byte-Puffer fuer Lesen und
+ * Schreiben, fpos/flen Position/Fuellung, ferr Fehler-Merker (einmal
+ * gesetzt, liefern alle Lesefunktionen nur noch 0), trkLeft die im
+ * aktuellen MIDI-Abschnitt noch uebrigen Bytes, nWritten die Zahl
+ * geschriebener Bytes (fuer die Spurlaenge). */
 #pragma code_seg("MidiCode")
 
 static FileHandle mf;
@@ -1209,6 +1583,9 @@ static Boolean ferr;
 static dword   trkLeft;             /* Bytes, die im Abschnitt noch kommen */
 static word    nWritten;
 
+/* Naechstes Byte der MIDI-Datei aus dem Puffer, bei Bedarf 512 Byte
+ * nachladen. Am Dateiende oder bei Lesefehler ferr setzen und 0
+ * liefern; trkLeft wird je gelesenen Byte heruntergezaehlt. */
 static byte
 RdByte(void)
 {
@@ -1226,6 +1603,7 @@ RdByte(void)
     return fbuf[fpos++];
 }
 
+/* n Bytes als Zahl mit hoechstem Byte zuerst lesen (MIDI-Ordnung). */
 static dword
 RdBig(word n)
 {
@@ -1234,6 +1612,8 @@ RdBig(word n)
     return v;
 }
 
+/* MIDI-Zahl variabler Laenge lesen: je Byte 7 Bit, hoechstes Bit
+ * heisst "es folgt noch eins", hoechstens 4 Bytes (Delta-Zeiten). */
 static dword
 RdVlq(void)
 {
@@ -1247,18 +1627,23 @@ RdVlq(void)
     return v;
 }
 
+/* n Bytes ueberlesen (fremde Abschnitte, Meta-Daten), Fehler stoppt. */
 static void
 Skip(dword n)
 {
     while (n-- && !ferr) RdByte();
 }
 
+/* Lied-Block sperren und Zeiger auf die Ereignisse liefern; solange
+ * gesperrt, darf GEOS den Block nicht verschieben. Immer mit
+ * SongUnlock paaren und nicht ueber Nachrichten hinweg halten. */
 static KEvent *
 SongLock(void)
 {
     return (KEvent *) MemLock(hSong);
 }
 
+/* Sperre des Lied-Blocks wieder loesen (Gegenstueck zu SongLock). */
 static void
 SongUnlock(void)
 {
@@ -1266,6 +1651,10 @@ SongUnlock(void)
 }
 
 /* Platz fuer ein weiteres Ereignis (Block ist nicht gesperrt) */
+/* Platz fuer ein weiteres Ereignis schaffen: Block in Schritten von
+ * EV_STEP bis MAXEV vergroessern (auslagerbar, anfangs genullt).
+ * Rueckgabe FALSE, wenn voll oder kein Speicher; der Block darf
+ * dabei nicht gesperrt sein. */
 static Boolean
 SongGrow(void)
 {
@@ -1285,6 +1674,8 @@ SongGrow(void)
     return TRUE;
 }
 
+/* Lied verwerfen: Block freigeben, Zaehler und Name-Zustand auf leer
+ * (songName loeschen die Aufrufer, wo noetig). */
 static void
 SongClear(void)
 {
@@ -1294,6 +1685,8 @@ SongClear(void)
     capEv = 0;
 }
 
+/* Ereignis anhaengen (Zeit, Art, Datenbytes); FALSE, wenn das Lied
+ * voll ist (MAXEV) oder kein Speicher da ist. */
 static Boolean
 SongAdd(dword t, byte st, byte d1, byte d2, byte d3)
 {
@@ -1311,6 +1704,10 @@ SongAdd(dword t, byte st, byte d1, byte d2, byte d3)
 }
 
 /* t (Takt-Ticks) in Mikrosekunden, ohne Ueberlauf in 32 Bit */
+/* dt Takt-Ticks in Mikrosekunden umrechnen: tempo ist Mikrosekunden
+ * je Viertelnote, div Ticks je Viertel. In Haeppchen von 30000,
+ * damit die 32-Bit-Multiplikation nicht ueberlaeuft; der Rest
+ * (tempo % div) wird getrennt verrechnet statt gerundet. */
 static dword
 TicksToUs(dword dt, dword tempo, word div)
 {
@@ -1323,11 +1720,18 @@ TicksToUs(dword dt, dword tempo, word div)
     return us;
 }
 
+/* Hoechstens 64 Spuren einer MIDI-Datei werden gelesen; runStart[i]
+ * merkt, ab welchem Ereignis Spur i im Lied-Block beginnt (plus
+ * Endmarke), damit die Spuren spaeter nach Zeit verschmolzen werden. */
 #define MAXTRK 64
 static word runStart[MAXTRK + 1];
 
 /* Liest die Datei mf; Rueckgabe 0 = gut, sonst Text-Chunk der Meldung.
  * *prog = erstes Programm (GM) oder 0xff */
+/* Offene Datei mf als MIDI lesen und als Lied ablegen (Zeiten in
+ * ms). Rueckgabe 0 bei Erfolg, sonst der Text-Chunk der Meldung.
+ * *prog = erstes GM-Programm oder 0xff, *truncated = TRUE, wenn
+ * mehr als MAXEV Ereignisse da waren. Ersetzt das bisherige Lied. */
 static optr
 ParseMidi(byte *prog, Boolean *truncated)
 {
@@ -1340,6 +1744,13 @@ ParseMidi(byte *prog, Boolean *truncated)
     MemHandle hOut;
     word   pos[MAXTRK];
 
+    /* Anfangszustand und Kopf pruefen: Kennung MThd, Laenge, Format
+     * (0/1/2), Spurzahl und Zeitteilung; Zusatzbytes des Kopfs
+     * ueberspringen. Bei SMPTE-Zeit (hoechstes Bit) ist tempo fest
+     * die Mikrosekunden je Tick (Bilder mal Unterteilung), sonst
+     * gilt anfangs 500000 us je Viertel (120 Schlaege je Minute),
+     * bis ein Tempo-Ereignis kommt. Spurzahl auf MAXTRK begrenzen,
+     * altes Lied verwerfen. */
     *prog = 0xff;
     *truncated = FALSE;
     fpos = flen = 0;
@@ -1364,6 +1775,9 @@ ParseMidi(byte *prog, Boolean *truncated)
     if (ntrk > MAXTRK) ntrk = MAXTRK;
     SongClear();
 
+    /* Abschnitte lesen: fremde Kennungen ueberspringen, nur MTrk
+     * zaehlt als Spur. Je Spur Anfangsereignis merken, tick und
+     * laufender Status (run) beginnen neu. */
     for (trk = 0; trk < ntrk && !ferr; ) {
         for (i = 0; i < 4; i++) id[i] = (char) RdByte();
         len = RdBig(4);
@@ -1377,6 +1791,10 @@ ParseMidi(byte *prog, Boolean *truncated)
         trkLeft = len;
         tick = 0;
         run = 0;
+        /* Ereignisse der Spur: Delta-Zeit auf tick addieren, dann
+         * Statusbyte. Unter 0x80 gilt der laufende Status weiter
+         * (das Byte ist schon das erste Datenbyte), 0x80..0xef ist
+         * ein Kanalereignis, ab 0xf0 Meta/SysEx. */
         while (trkLeft && !ferr) {
             tick += RdVlq();
             st = RdByte();
@@ -1391,6 +1809,13 @@ ParseMidi(byte *prog, Boolean *truncated)
                 d1 = 0;
             }
             if (st < 0xf0) {
+            /* Kanalereignis: Programmwechsel (0xc0) und Kanaldruck
+             * (0xd0) haben nur ein Datenbyte, alle anderen zwei.
+             * Kanal 10 (Index 9) ist Schlagzeug und wird ausgelassen,
+             * ebenso alles, wenn das Lied schon voll ist (full), die
+             * Datei wird aber zu Ende gelesen. Note an mit Anschlag 0
+             * heisst Note aus; Pedal ist Controller 64, ab Wert 64 an.
+             * Das erste Programm wird fuer die Klangwahl gemerkt. */
                 type = st & 0xf0;
                 d2 = (type == 0xc0 || type == 0xd0) ? 0 : RdByte();
                 if ((st & 0x0f) == 9) continue;      /* Schlagzeug */
@@ -1404,6 +1829,11 @@ ParseMidi(byte *prog, Boolean *truncated)
                 } else if (type == 0xc0 && *prog == 0xff) {
                     *prog = d1;
                 }
+            /* Meta-Ereignis: Typ und Laenge; Tempo (0x51, 3 Bytes)
+             * als EV_TEMPO mit in die Liste (nicht bei SMPTE), Spur-
+             * ende (0x2f) beendet die Spur, Rest ueberspringen.
+             * SysEx (0xf0/0xf7) ueberspringen, alles andere ist
+             * kaputt und beendet die Spur. */
             } else if (st == 0xff) {
                 type = RdByte();
                 len = RdVlq();
@@ -1427,11 +1857,18 @@ ParseMidi(byte *prog, Boolean *truncated)
         Skip(trkLeft);
         trkLeft = 0;
     }
+    /* Endmarke der letzten Spur; keine Spur gefunden heisst: keine
+     * gueltige MIDI-Datei. */
     runStart[nRun] = nEv;
     *truncated = full;
     if (!nRun) return @StrErrFormat;
 
     /* Spuren nach der Zeit zusammenfuehren */
+    /* Mehrere Spuren nach der Zeit zusammenfuehren (Format 1): in
+     * einen neuen Block immer das frueheste naechste Ereignis aller
+     * Spuren kopieren (pos[] je Spur), dann den alten Block durch
+     * den neuen ersetzen. Ohne Speicher bleibt die Reihenfolge
+     * spurweise stehen. */
     if (nRun > 1 && nEv) {
         hOut = MemAlloc(nEv * sizeof(KEvent), HF_SWAPABLE, 0);
         if (hOut) {
@@ -1457,6 +1894,10 @@ ParseMidi(byte *prog, Boolean *truncated)
     /* Ticks -> ms, Tempo-Ereignisse herausnehmen */
     if (nEv) {
         e = SongLock();
+        /* Ticks in Millisekunden umrechnen und Tempo-Ereignisse
+         * herausnehmen: k ist die Schreibposition, sie bleibt hinter
+         * i zurueck, sobald ein Tempo-Ereignis wegfaellt. Ein Tempo
+         * von 0 wird durch das Standardtempo ersetzt. */
         us = 0;
         last = 0;
         k = 0;
@@ -1476,6 +1917,8 @@ ParseMidi(byte *prog, Boolean *truncated)
         nEv = k;
         SongUnlock();
     }
+    /* Erfolg nur, wenn mindestens eine Note dabei ist; sonst
+     * Meldung "keine Noten fuer das Klavier". */
     for (i = 0; i < nEv; i++) {
         e = SongLock() + i;
         st = e->st;
@@ -1487,6 +1930,8 @@ ParseMidi(byte *prog, Boolean *truncated)
 
 /* ---- Schreiben ---- */
 
+/* Schreibpuffer in die Datei mf entleeren; kurzer Schreibvorgang
+ * setzt ferr. fpos beginnt danach wieder bei 0. */
 static void
 WrFlush(void)
 {
@@ -1496,6 +1941,8 @@ WrFlush(void)
     fpos = 0;
 }
 
+/* Ein Byte in den Schreibpuffer, bei vollem Puffer entleeren;
+ * nWritten zaehlt alle Bytes fuer die Spurlaenge mit. */
 static void
 WrByte(byte b)
 {
@@ -1504,12 +1951,16 @@ WrByte(byte b)
     if (fpos >= sizeof(fbuf)) WrFlush();
 }
 
+/* Zahl v in n Bytes, hoechstes Byte zuerst, schreiben. */
 static void
 WrBig(dword v, word n)
 {
     while (n--) WrByte((byte) (v >> (8 * n)));
 }
 
+/* Zahl als MIDI-Zahl variabler Laenge schreiben: 7-Bit-Gruppen von
+ * hinten sammeln (alle ausser der letzten mit hoechstem Bit), dann
+ * in richtiger Reihenfolge ausgeben; hoechstens 4 Bytes. */
 static void
 WrVlq(dword v)
 {
@@ -1521,10 +1972,16 @@ WrVlq(dword v)
 }
 
 /* GM-Programm je Instrument */
+/* GM-Programmnummer je Instrument fuer die gespeicherte Datei,
+ * gleiche Reihenfolge wie die Klangliste. */
 static const byte gmProg[NINSTR] = { 0, 4, 6, 19, 16, 20, 21, 8, 11, 10, 48, 46 };
 
 /* Schreibt das Lied als MIDI-Datei (Format 0, 480 Ticks je Viertel,
  * 120 Schlaege je Minute: 1 ms = 0,96 Ticks) */
+/* Lied als MIDI-Datei Format 0 in die offene Datei mf schreiben:
+ * 480 Ticks je Viertel, 120 Schlaege je Minute (1 ms = 0,96 Ticks),
+ * mit Tempo, 4/4-Takt und GM-Programm des aktuellen Klangs.
+ * Rueckgabe TRUE bei Erfolg, FALSE bei Schreibfehler. */
 static Boolean
 WriteMidi(void)
 {
@@ -1535,6 +1992,10 @@ WriteMidi(void)
     fpos = 0;
     ferr = FALSE;
     nWritten = 0;
+    /* Kopf MThd (Laenge 6, Format 0, eine Spur, 480 Ticks), dann
+     * Spur MTrk; die Spurlaenge ist erst am Ende bekannt, also
+     * Platzhalter schreiben und Position lenPos merken. Danach
+     * Tempo 500000 us, Takt 4/4 (4, 2 = 2^2, 24, 8) und Programm. */
     WrBig(0x4d546864UL, 4);                     /* MThd */
     WrBig(6, 4);
     WrBig(0, 2);
@@ -1549,6 +2010,10 @@ WriteMidi(void)
     WrVlq(0); WrByte(0xff); WrByte(0x58); WrByte(4);
     WrByte(4); WrByte(2); WrByte(24); WrByte(8); /* 4/4 */
     WrVlq(0); WrByte(0xc0); WrByte(gmProg[sInstr]);
+    /* Ereignisse mit Delta-Ticks schreiben: Zeit ms mal 24/25 gibt
+     * Ticks (0,96 je ms). Note aus bekommt Loese-Anschlag 64, Pedal
+     * wird Controller 64 mit 127/0. Block bleibt waehrenddessen
+     * gesperrt, weil nur geschrieben wird. */
     e = SongLock();
     for (i = 0; i < nEv; i++) {
         tick = (e[i].t * 24) / 25;
@@ -1561,6 +2026,9 @@ WriteMidi(void)
         }
     }
     SongUnlock();
+    /* Spur-Ende nach einer Viertelpause (480 Ticks), Puffer leeren
+     * und die Spurlaenge an lenPos nachtragen (4 Bytes, hoechste
+     * beiden 0, weil hoechstens 7000 Ereignisse unter 64 KB bleiben). */
     WrVlq(480); WrByte(0xff); WrByte(0x2f); WrByte(0);
     WrFlush();
     if (ferr) return FALSE;
@@ -1575,6 +2043,9 @@ WriteMidi(void)
     return TRUE;
 }
 
+/* Standarddialog mit Text aus StringsUI zeigen; type ist die
+ * Dialogart (Fehler, Warnung, Hinweis), immer eine Benachrichtigung
+ * mit OK. Blockiert, bis der Benutzer bestaetigt. */
 static void
 KMessage(optr text, word type)
 {
@@ -1583,9 +2054,15 @@ KMessage(optr text, word type)
                        (GIT_NOTIFICATION << CDBF_INTERACTION_TYPE_OFFSET));
 }
 
+/* Puffer fuer Ordner und Dateiname der Dialoge (Prozess-Thread);
+ * fsName hat 2 Zeichen Reserve fuer eine angehaengte Endung. */
 static char    fsPath[PATH_BUFFER_SIZE];
 static char    fsName[FILE_LONGNAME_BUFFER_SIZE + 2];
 
+/* Im Oeffnen-Dialog gewaehlte Datei laden: Auswahl holen, Wieder-
+ * gabe/Aufnahme stoppen, Datei im gewaehlten Ordner oeffnen, MIDI
+ * lesen und der Oberflaeche per MSG_KL_SONG_LOADED melden (mit
+ * Instrument oder Fehlerkennzeichen). Prozess-Thread. */
 static void
 OpenSelected(void)
 {
@@ -1595,6 +2072,11 @@ OpenSelected(void)
     byte    prog;
     Boolean trunc;
 
+    /* @call holt synchron Name und Art der Auswahl; nur echte
+     * Dateien weiterverarbeiten (keine Ordner). Dann laufendes Lied
+     * stoppen und Ordner/Datentraeger der Auswahl erfragen.
+     * FilePushDir/FilePopDir sichern das aktuelle Verzeichnis, damit
+     * der Wechsel nur fuer das Oeffnen gilt. */
     flags = @call KOpenSel::MSG_GEN_FILE_SELECTOR_GET_SELECTION(fsName);
     if (GFS_GET_ENTRY_TYPE((word) flags) != GFSET_FILE) return;
     @call KContent::MSG_KL_STOP();
@@ -1608,6 +2090,11 @@ OpenSelected(void)
         KMessage(@StrErrOpen, CDT_ERROR);
         return;
     }
+    /* Datei lesen und schliessen. Fehler: Lied und Name loeschen,
+     * Meldung zeigen und 0xffff melden (Oberflaeche spielt nichts).
+     * Erfolg: Name merken, bei gekuerzter Datei warnen und das
+     * Instrument melden (gmMap uebersetzt GM-Programm, 0xfffe heisst
+     * kein Programm in der Datei, Klang bleibt). */
     err = ParseMidi(&prog, &trunc);
     FileClose(mf, TRUE);
     if (err) {
@@ -1629,6 +2116,8 @@ OpenSelected(void)
  *              Prozess: Start, Ende, Einstellungen
  ***********************************************************************/
 
+/* Ganzzahl key aus dem GEOS.INI-Abschnitt Klavier lesen; fehlt sie
+ * oder ist sie groesser als max, gilt der Vorgabewert def. */
 static word
 ReadInt(const char *key, word def, word max)
 {
@@ -1637,6 +2126,11 @@ ReadInt(const char *key, word def, word max)
     return w;
 }
 
+/* Alle Einstellungen aus der GEOS.INI in die s...-Variablen laden,
+ * mit Vorgabewerten und Bereichspruefung: Lautstaerke nur auf den
+ * Menue-Stufen, Spiellage nur ein c zwischen 24 und 84, Tempo
+ * 25..200 Prozent. Die Farbwahl liest der Start gesondert, weil
+ * "nicht vorhanden" dort etwas anderes bedeutet. */
 static void
 ReadSettings(void)
 {
@@ -1655,6 +2149,8 @@ ReadSettings(void)
     if (sTempo < 25) sTempo = 100;
 }
 
+/* Alle Einstellungen in die GEOS.INI schreiben und mit
+ * InitFileCommit wirklich auf die Platte bringen (beim Beenden). */
 static void
 WriteSettings(void)
 {
@@ -1672,6 +2168,15 @@ WriteSettings(void)
     InitFileCommit();
 }
 
+/* Programmstart (Prozess-Thread): Texte festhalten, Einstellungen
+ * lesen, Klang vorbereiten, dann erst @callsuper (Fenster aufbauen)
+ * und die Menue-Auswahlen auf die gelesenen Werte setzen.
+ * colKnown unterscheidet "Farben nie gespeichert" (dann entscheidet
+ * der Bildschirm: nur 256-Farben-/RGB-Modi bekommen Echtfarben,
+ * sonst 16 Farben) von einer gespeicherten Wahl. Ohne Soundkarte
+ * wird die Ausgabe auf FM gezwungen und der Menuepunkt Soundkarte
+ * abgeschaltet (VUM_DELAYED_VIA_UI_QUEUE: ueber die UI-Warteschlange
+ * nachziehen). Zuletzt Neuzeichnen anstossen (@send, asynchron). */
 @method KProcessClass, MSG_GEN_PROCESS_OPEN_APPLICATION
 {
     DisplayScheme ds;
@@ -1711,6 +2216,9 @@ WriteSettings(void)
     @send KContent::MSG_KL_REDRAW();
 }
 
+/* Programmende: Aufnahme/Wiedergabe stoppen, Klang abbauen,
+ * Einstellungen speichern, Lied und Text-Sperre freigeben und die
+ * Nachricht an die Oberklasse weitergeben (@callsuper als Rueckgabe). */
 @method KProcessClass, MSG_GEN_PROCESS_CLOSE_APPLICATION
 {
     @call KContent::MSG_KL_STOP();
@@ -1721,17 +2229,21 @@ WriteSettings(void)
     return @callsuper();
 }
 
+/* Ton an/aus aus der Oberflaeche an die Klangerzeugung geben. */
 @method KProcessClass, MSG_KP_NOTE
 {
     NoteEvent(note, vel);
 }
 
+/* Pedalwechsel: digitale Stimmen und FM-Stimmen nachfuehren. */
 @method KProcessClass, MSG_KP_PEDAL
 {
     PedalSet(on != 0);
     FmPedal();
 }
 
+/* Alles aus (Esc): Pedal loesen, alle digitalen Stimmen in den
+ * Ausklang schicken (nicht hart abschneiden) und FM stoppen. */
 @method KProcessClass, MSG_KP_ALL_OFF
 {
     word i;
@@ -1745,18 +2257,24 @@ WriteSettings(void)
     FmAllOff();
 }
 
+/* Pump-Timer ist faellig: Merker loeschen (Timer ist verbraucht)
+ * und Sample-Stream nachfuellen; Pump stellt ggf. den naechsten. */
 @method KProcessClass, MSG_KP_PUMP
 {
     timerPending = FALSE;
     Pump();
 }
 
+/* Klangwechsel: FM-Stimmen stoppen (sie haetten den alten Klang),
+ * dann Instrument und Wellentabellen wechseln. */
 @method KProcessClass, MSG_KP_SET_INSTR
 {
     FmAllOff();
     SetInstrument(instr);
 }
 
+/* Ausgabe wechseln (selection): beide Wege stumm schalten, damit
+ * kein Ton auf dem alten Weg haengen bleibt, dann sOut setzen. */
 @method KProcessClass, MSG_KP_SET_OUTPUT
 {
     SilenceAll();
@@ -1764,6 +2282,8 @@ WriteSettings(void)
     sOut = (byte) selection;
 }
 
+/* Hallstufe wechseln (selection 0..3) und die Hallpuffer leeren,
+ * damit kein Rest der alten Stufe nachklingt. */
 @method KProcessClass, MSG_KP_SET_HALL
 {
     sHall = (byte) selection;
@@ -1773,17 +2293,22 @@ WriteSettings(void)
     lp1 = lp2 = 0;
 }
 
+/* Lautstaerke uebernehmen (selection ist schon der Prozentwert). */
 @method KProcessClass, MSG_KP_SET_VOLUME
 {
     sVol = (byte) selection;
 }
 
+/* OK im Oeffnen-Dialog: gewaehlte Datei laden (OpenSelected). */
 @method KProcessClass, MSG_KP_OPEN_MIDI
 {
     OpenSelected();
 }
 
 /* Doppelklick auf eine Datei im Auswahlfenster */
+/* Doppelklick in der Dateiauswahl: Nur wenn es ein Oeffnen-Wunsch
+ * fuer eine echte Datei ohne Fehler ist, Dialog schliessen
+ * (IC_DISMISS ueber die Oberklasse des Dialogs) und laden. */
 @method KProcessClass, MSG_KP_OPEN_SELECTED
 {
     if ((entryFlags & GFSEF_OPEN) && !(entryFlags & (GFSEF_ERROR | GFSEF_NO_ENTRIES)) &&
@@ -1793,22 +2318,34 @@ WriteSettings(void)
     }
 }
 
+/* OK im Speichern-Dialog (Prozess-Thread): Aufnahme als MIDI-Datei
+ * im gewaehlten Ordner schreiben, mit Rueckfrage bei vorhandener
+ * Datei. Ohne Aufnahme nur ein Hinweis. */
 @method KProcessClass, MSG_KP_SAVE_MIDI
 {
     DiskHandle disk;
     word       n;
     Boolean    ok, dot = FALSE;
 
+    /* Erst Aufnahme/Wiedergabe stoppen (@call wartet darauf), damit
+     * das Lied waehrend des Schreibens stillsteht. */
     @call KContent::MSG_KL_STOP();
     if (!nEv || !hSong) {
         KMessage(@StrNothing, CDT_NOTIFICATION);
         return;
     }
+    /* Namen aus dem Textfeld holen (synchron), auf 12 Zeichen
+     * begrenzen und .MID anhaengen, wenn kein Punkt da ist und der
+     * Name hoechstens 8 Zeichen hat (DOS 8.3). */
     n = @call KSaveName::MSG_VIS_TEXT_GET_ALL_PTR(fsName);
     if (!n) return;
     fsName[12] = 0;
     for (n = 0; fsName[n]; n++) if (fsName[n] == '.') dot = TRUE;
     if (!dot && n <= 8) strcat(fsName, ".MID");
+    /* Zielordner erfragen und dorthin wechseln (Push/Pop sichert das
+     * alte Verzeichnis). Gibt es die Datei schon (kein FILE_NOT_
+     * FOUND), erst fragen; die Meldung enthaelt den Namen an der
+     * Stelle des Platzhalters im Text-Chunk. */
     @call KSaveSel::MSG_GEN_PATH_GET(fsPath, sizeof(fsPath));
     disk = @call KSaveSel::MSG_GEN_PATH_GET_DISK_HANDLE();
     FilePushDir();
@@ -1823,6 +2360,8 @@ WriteSettings(void)
             return;
         }
     }
+    /* Datei neu anlegen bzw. abschneiden und MIDI schreiben;
+     * Fehler melden, sonst die Dateiliste des Dialogs auffrischen. */
     mf = FileCreate(fsName, FILE_CREATE_TRUNCATE | FCF_NATIVE |
                     FILE_ACCESS_W | FILE_DENY_RW, 0);
     ok = FALSE;
@@ -1839,6 +2378,15 @@ WriteSettings(void)
  *              Zustand der Oberflaeche (UI-Thread)
  ***********************************************************************/
 
+/* Zeichen-Zustand (UI-Thread): curGs ist der GState (Zeichenkontext
+ * mit Farben, Schrift und Nullpunkt), in den gerade gemalt wird;
+ * orgX/orgY der Nullpunkt der Spielflaeche im Fenster, W/H ihre
+ * Groesse. Die folgenden Werte rechnet Layout aus W/H und sRange:
+ * lidH Deckelhoehe, stY0/stY1 Notenzeile oben/unten, sp Linien-
+ * abstand, yTre/yBas unterste Violin-/oberste Basslinie, sx0/sx1
+ * Notensystem links/rechts, feltY Filzstreifen, kY0/kY1 Tastatur
+ * oben/unten, kX0/kW Tastatur links/Breite, bW/bH schwarze Taste.
+ * lo/hi sichtbare Noten, nWhite Zahl der weissen Tasten. */
 static GStateHandle curGs;
 static sword   orgX, orgY;
 static sword   W = 616, H = 300;    /* Groesse der Spielflaeche */
@@ -1846,12 +2394,24 @@ static sword   lidH, stY0, stY1, sp, yTre, yBas, sx0, sx1;
 static sword   feltY, kY0, kY1, kX0, kW, bW, bH;
 static byte    lo = 36, hi = 84;    /* sichtbarer Tastaturumfang */
 static word    nWhite = 29;
+/* keyState[n] = SRC_...-Bits, wer Taste n haelt. dirty ist eine
+ * Bitliste der Tasten, die neu zu zeichnen sind (128 Bit = 16 Byte),
+ * staffDirty dasselbe fuer die Notenzeile; Flush malt nur das.
+ * mouseNote/mouseDown: Maus spielt gerade welche Taste.
+ * pedKey/pedBox/pedSong: Pedal von Leertaste, Haken oder Wiedergabe,
+ * pedSent der zuletzt an den Prozess gemeldete Gesamtzustand. */
 static byte    keyState[128];       /* SRC_... je Taste */
 static byte    dirty[16];
 static Boolean staffDirty;
 static byte    mouseNote = NO_NOTE;
 static Boolean mouseDown;
 static byte    pedKey, pedBox, pedSong, pedSent;
+/* Wiedergabe/Aufnahme: seqTimer der 1/60-s-Takt (Handle und Id zum
+ * Stoppen), playT0 Start-Tick, playBase Liedzeit beim Start bzw.
+ * Tempo-Wechsel, recT0 Tick des ersten aufgenommenen Ereignisses,
+ * lastSongT Zeit des letzten Ereignisses, recStarted ob die
+ * Aufnahme schon einen Ton hat, playPos naechstes Ereignis,
+ * shownSec zuletzt angezeigte Sekunde (0xffff = noch keine). */
 static TimerHandle seqTimer;
 static word    seqTimerId;
 static dword   playT0, playBase, recT0, lastSongT;
@@ -1859,6 +2419,10 @@ static Boolean recStarted;
 static word    playPos;
 static word    shownSec = 0xffff;
 
+/* Je Tonklasse (0 = c .. 11 = h): pcWhite = Nummer der weissen
+ * Taste in der Oktave (schwarze Tasten zaehlen wie die weisse
+ * davor), pcBlack = 1 bei schwarzer Taste. veloTab = Anschlag der
+ * Computertastatur fuer weich/mittel/kraeftig. */
 static const byte pcWhite[12] = { 0, 0, 1, 1, 2, 3, 3, 4, 4, 5, 5, 6 };
 static const byte pcBlack[12] = { 0, 1, 0, 1, 0, 0, 1, 0, 1, 0, 1, 0 };
 static const byte veloTab[3] = { 55, 85, 115 };
@@ -1867,9 +2431,14 @@ static const byte veloTab[3] = { 55, 85, 115 };
  *              Zeichnen
  ***********************************************************************/
 
+/* Zeichnen im eigenen Codesegment. Alle Paint-Funktionen malen in
+ * curGs mit Nullpunkt oben links der Spielflaeche und lesen die
+ * Layout-Werte; sie aendern keinen Spielzustand. */
 #pragma code_seg("DrawCode")
 
 /* logische Farben */
+/* Logische Farben: Index in colTab. CL_RAIN plus Tonklasse 0..11
+ * ergibt die Regenbogenfarben, darum steht CL_RAIN zuletzt. */
 #define CL_LID      0
 #define CL_GOLD     1
 #define CL_LIDTXT   2
@@ -1895,6 +2464,9 @@ static const byte veloTab[3] = { 55, 85, 115 };
 #define CL_RAIN     22          /* + Tonklasse 0..11 */
 
 /* Index (16 Farben), R, G, B */
+/* Farbtabelle: je logischer Farbe der Index fuer 16-Farben-Modus
+ * und die RGB-Werte fuer Echtfarben. Die konkreten Werte sind
+ * Gestaltung; ihre Herkunft steht nicht im Code. */
 static const byte colTab[34][4] = {
     {  0, 0x1E, 0x1A, 0x18 },   /* Deckel (schwarzer Lack) */
     { 14, 0xE2, 0xBE, 0x62 },   /* Gold */
@@ -1925,6 +2497,8 @@ static const byte colTab[34][4] = {
     {  5, 0x9A, 0x62, 0xEA }, { 13, 0xD8, 0x5A, 0xCC }, { 12, 0xF0, 0x62, 0x92 },
 };
 
+/* Fuellfarbe auf logische Farbe c setzen: RGB oder 16-Farben-Index,
+ * je nach sRgb. GText/GLine machen dasselbe fuer Text und Linien. */
 static void
 GArea(byte c)
 {
@@ -1932,6 +2506,7 @@ GArea(byte c)
     else GrSetAreaColor(curGs, CF_INDEX, colTab[c][0], 0, 0);
 }
 
+/* Textfarbe auf logische Farbe c setzen (siehe GArea). */
 static void
 GText(byte c)
 {
@@ -1939,6 +2514,7 @@ GText(byte c)
     else GrSetTextColor(curGs, CF_INDEX, colTab[c][0], 0, 0);
 }
 
+/* Linienfarbe auf logische Farbe c setzen (siehe GArea). */
 static void
 GLine(byte c)
 {
@@ -1946,6 +2522,9 @@ GLine(byte c)
     else GrSetLineColor(curGs, CF_INDEX, colTab[c][0], 0, 0);
 }
 
+/* Schrift URW Sans in Groesse size (mindestens 6 Punkt), fett oder
+ * normal; kursiv wird immer abgeschaltet (zweites Argument der
+ * Stil-Maske), damit der Deckelschriftzug nicht durchschlaegt. */
 static void
 Font(word size, Boolean bold)
 {
@@ -1956,6 +2535,9 @@ Font(word size, Boolean bold)
 }
 
 /* n-tes Feld aus "a|b|c" */
+/* n-tes Feld einer "a|b|c"-Textliste liefern: Zeiger auf den Anfang
+ * und Laenge in *len; der Text selbst wird nicht veraendert und ist
+ * nicht nullterminiert, darum immer mit Laenge zeichnen/kopieren. */
 static const char *
 Field(const char *s, word n, word *len)
 {
@@ -1968,6 +2550,8 @@ Field(const char *s, word n, word *len)
 }
 
 /* Feld an buf anhaengen; liefert das neue Ende */
+/* n-tes Feld des Text-Chunks o an buf anhaengen, nullterminieren
+ * und das neue Ende liefern (zum Weiterbauen von Texten). */
 static char *
 PutField(char *buf, optr o, word n)
 {
@@ -1978,6 +2562,9 @@ PutField(char *buf, optr o, word n)
     return buf + len;
 }
 
+/* Zahl v dezimal an p anhaengen, mit fuehrenden Nullen auf
+ * mindestens digits Stellen (hoechstens 5); liefert das neue Ende.
+ * Die Ziffern entstehen rueckwaerts in t und werden umgedreht. */
 static char *
 PutNum(char *p, word v, word digits)
 {
@@ -1992,6 +2579,8 @@ PutNum(char *p, word v, word digits)
     return p;
 }
 
+/* Text der Laenge len mittig um cx auf Hoehe y zeichnen; die
+ * Breite misst GEOS in der aktuellen Schrift (GrTextWidth). */
 static void
 TextCentered(sword cx, sword y, const char *s, word len)
 {
@@ -2000,6 +2589,10 @@ TextCentered(sword cx, sword y, const char *s, word len)
 }
 
 /* Name einer Taste: c' (eingestrichen) ... nach Helmholtz */
+/* Deutscher Notenname nach Helmholtz an buf: kleine Oktaven gross
+ * (C, mit 1 bzw. 2 fuer Kontra-Oktaven), ab eingestrichen klein mit
+ * Strichen (c, c', c''). o ist die Oktavnummer ab Note 12 = 0.
+ * Liefert das Ende; buf muss Platz fuer Name plus Striche haben. */
 static char *
 NoteName(char *buf, byte n)
 {
@@ -2019,18 +2612,24 @@ NoteName(char *buf, byte n)
 
 /* ---- Tastatur ---- */
 
+/* Laufende Nummer der weissen Taste zu Note n (schwarze Tasten
+ * bekommen die Nummer der weissen davor); Grundlage aller X-Werte. */
 static word
 WhiteNum(byte n)
 {
     return (word) (n / 12) * 7 + pcWhite[n % 12];
 }
 
+/* X-Position der i-ten sichtbaren weissen Taste: kX0 plus Anteil
+ * i/nWhite der Tastaturbreite (32 Bit gegen Ueberlauf bei grossen
+ * Fenstern). Die rechte Kante ist WhiteX(i+1). */
 static sword
 WhiteX(word i)
 {
     return kX0 + (sword) (((sdword) i * kW) / (sword) nWhite);
 }
 
+/* TRUE bei schwarzer Taste (cis, dis, fis, gis, ais). */
 static Boolean
 IsBlack(byte n)
 {
@@ -2038,6 +2637,9 @@ IsBlack(byte n)
 }
 
 /* Leuchtfarbe einer Taste (dark = schwarze Taste) */
+/* Leuchtfarbe einer gehaltenen Taste: Regenbogen je Tonklasse,
+ * sonst blau fuer eigenes Spiel und gruen fuer Wiedergabe; dark
+ * waehlt die dunklere Stufe (schwarze Taste bzw. Vorderkante). */
 static byte
 LitColor(byte n, Boolean dark)
 {
@@ -2046,6 +2648,9 @@ LitColor(byte n, Boolean dark)
     return dark ? CL_SONGD : CL_SONG;
 }
 
+/* Schwarze Taste n zeichnen, falls sie voll sichtbar ist (nicht am
+ * Rand lo/hi): mittig auf der Fuge der weissen Tasten, Breite bW,
+ * Hoehe bH, unten eine hellere Vorderkante (fh = bH/9). */
 static void
 PaintBlack(byte n)
 {
@@ -2064,6 +2669,9 @@ PaintBlack(byte n)
     GrFillRect(curGs, x0 + 1, kY0 + bH - fh, x1 - 1, kY0 + bH - 1);
 }
 
+/* Weisse Taste n zeichnen: Flaeche bis zur Vorderkante (fh unten),
+ * linke Fuge als Linie und bei c-Tasten der Name, wenn die Taste
+ * breit genug ist (ab 13 Bildpunkten; Schrift 7..13 Punkt). */
 static void
 PaintWhite(byte n)
 {
@@ -2092,6 +2700,9 @@ PaintWhite(byte n)
     }
 }
 
+/* Eine Taste neu zeichnen (fuer Flush): schwarze direkt, weisse
+ * plus die Nachbar-Schwarzen, weil diese ueber ihr liegen und sonst
+ * von der weissen Flaeche uebermalt wuerden. */
 static void
 PaintKey(byte n)
 {
@@ -2105,6 +2716,8 @@ PaintKey(byte n)
     if (n < hi && IsBlack(n + 1)) PaintBlack(n + 1);
 }
 
+/* Ganze Tastatur zeichnen: erst alle weissen, dann die rechte
+ * Schlussfuge, dann alle schwarzen darueber. */
 static void
 PaintKeys(void)
 {
@@ -2117,6 +2730,9 @@ PaintKeys(void)
 }
 
 /* Filzstreifen ueber den Tasten; heller: Bereich der Computertastatur */
+/* Filzstreifen ueber den Tasten; der Bereich der Computertastatur
+ * (sKbBase bis +29, auf den sichtbaren Umfang begrenzt und auf eine
+ * weisse Taste gerundet) wird als hellerer Mittelstreifen gezeigt. */
 static void
 PaintFelt(void)
 {
@@ -2137,6 +2753,8 @@ PaintFelt(void)
 
 /* ---- Deckel mit Schriftzug, Klang und Anzeige ---- */
 
+/* Zeit in Millisekunden als Minuten:Sekunden (Sekunden zweistellig)
+ * an p anhaengen; liefert das neue Ende. */
 static char *
 PutTime(char *p, dword ms)
 {
@@ -2146,12 +2764,21 @@ PutTime(char *p, dword ms)
     return PutNum(p, s % 60, 2);
 }
 
+/* Aktuelle Liedzeit der Wiedergabe in ms: playBase plus vergangene
+ * Ticks seit playT0 (Tick = 50/3 ms), gestreckt um sTempo Prozent.
+ * playBase/playT0 werden bei Tempo-Wechsel neu verankert, damit die
+ * Zeit nicht springt. */
 static dword
 SongMs(dword now)
 {
     return playBase + (((now - playT0) * 50UL / 3) * sTempo) / 100;
 }
 
+/* Deckel oben zeichnen: dunkle Flaeche mit Goldlinie, Schriftzug
+ * links (URW Roman, fett-kursiv, 62 Prozent der Deckelhoehe),
+ * Klangname in der Mitte, rechts Aufnahme-/Wiedergabe-Zeit oder
+ * Liedname mit rotem Punkt bzw. gruenem Dreieck und daneben
+ * "Pedal", wenn das Pedal unten ist. Liest songMode/songName. */
 static void
 PaintLid(void)
 {
@@ -2183,6 +2810,11 @@ PaintLid(void)
     TextCentered(W / 2, y, buf, (word) (p - buf));
 
     /* rechts: Aufnahme / Wiedergabe / Liedname */
+    /* Rechten Text zusammenbauen: Aufnahme mit laufender Zeit (ab
+     * erstem Ton, sonst 0), Wiedergabe als Zeit/Gesamtzeit oder der
+     * Liedname. Dann rechtsbuendig zeichnen und links davon Punkt
+     * oder Dreieck in Schriftgroesse setzen; x wandert dabei nach
+     * links, damit "Pedal" noch daneben passt. */
     x = W - 10;
     buf[0] = 0;
     p = buf;
@@ -2232,8 +2864,14 @@ PaintLid(void)
 
 /* ---- Notenzeile ---- */
 
+/* Puffer fuer die umgerechneten Schluessel-Umrisspunkte (hoechstens
+ * 130; clefG hat 121, clefF 77 Punkte aus kdata.goh). */
 static Point clefPts[130];
 
+/* Notenschluessel als gefuelltes Polygon zeichnen: Punkte sind in
+ * Sechzehnteln des Linienabstands sp angegeben und werden um den
+ * Anker (x, y) skaliert; ODD_EVEN fuellt auch verschachtelte
+ * Umrisse richtig. So bleibt der Schluessel in jeder Groesse scharf. */
 static void
 DrawClef(const sbyte (*pts)[2], word n, sword x, sword y)
 {
@@ -2249,6 +2887,10 @@ DrawClef(const sbyte (*pts)[2], word n, sword x, sword y)
 
 /* Hoehe einer Notenstufe (0 = c', 2 = e' ...): ab c' im Violinsystem
  * (yTre = unterste Linie), darunter im Basssystem (yBas = oberste Linie) */
+/* Y-Position einer Notenstufe (0 = c', jede Stufe eine halbe
+ * Linienweite): ab c' im Violinsystem (yTre = unterste Linie,
+ * e' = Stufe 2 liegt darauf), darunter im Basssystem (yBas =
+ * oberste Linie, c = Stufe -2 liegt darauf). */
 static sword
 StepY(sword step)
 {
@@ -2256,6 +2898,7 @@ StepY(sword step)
     return yBas - ((step + 2) * sp) / 2;
 }
 
+/* Hilfslinie der Breite 2*(rx + sp/3) um einen Notenkopf ziehen. */
 static void
 Ledger(sword x, sword y, sword rx)
 {
@@ -2263,6 +2906,9 @@ Ledger(sword x, sword y, sword rx)
     GrDrawLine(curGs, x - rx - sp / 3, y, x + rx + sp / 3, y);
 }
 
+/* Kreuz-Vorzeichen um (x, y) aus Linien zeichnen: zwei senkrechte
+ * (rechte etwas versetzt) und zwei dicke, leicht steigende
+ * waagerechte Striche; danach Linienstaerke wieder auf 1. */
 static void
 Sharp(sword x, sword y)
 {
@@ -2277,6 +2923,10 @@ Sharp(sword x, sword y)
     GrSetLineWidth(curGs, MakeWWFixed(1));
 }
 
+/* Akkordmuster als Bitmasken der Tonklassen ab Grundton (Bit 0 =
+ * Grundton): Dur, Moll, vermindert, uebermaessig, 7, maj7, m7,
+ * sus4, sus2, dim7, 6, m6, m7b5, in der Reihenfolge von StrChords.
+ * chordMinor sagt, ob der Grundton klein geschrieben wird. */
 static const word chordMask[13] = {
     0x091, 0x089, 0x049, 0x111, 0x491, 0x891, 0x489, 0x0a1, 0x085,
     0x249, 0x291, 0x289, 0x449
@@ -2284,6 +2934,10 @@ static const word chordMask[13] = {
 static const byte chordMinor[13] = { 0, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
 
 /* Akkord- oder Intervallname der klingenden Toene */
+/* Namen der klingenden Toene nl[0..cnt-1] (aufsteigend) nach buf:
+ * ein Ton sein Name, zwei Toene oder zwei Tonklassen das Intervall,
+ * sonst der Akkord mit Grundton und ggf. Basston nach Schrengstrich.
+ * Rueckgabe FALSE, wenn kein Muster passt (buf bleibt leer). */
 static Boolean
 ChordName(char *buf, const byte *nl, word cnt)
 {
@@ -2292,6 +2946,8 @@ ChordName(char *buf, const byte *nl, word cnt)
 
     buf[0] = 0;
     if (!cnt) return FALSE;
+    /* m = Maske der vorhandenen Tonklassen, npc ihre Anzahl, bass
+     * die Tonklasse des tiefsten Tons. Ein Ton: nur sein Name. */
     for (i = 0; i < cnt; i++) m |= 1 << (nl[i] % 12);
     for (i = 0; i < 12; i++) if (m & (1 << i)) npc++;
     bass = nl[0] % 12;
@@ -2299,6 +2955,10 @@ ChordName(char *buf, const byte *nl, word cnt)
         NoteName(buf, nl[0]);
         return TRUE;
     }
+    /* Intervall: Abstand d der beiden Toene (bei mehr Toenen mit
+     * zwei Tonklassen der erste andere Ton, modulo Oktave); k ist
+     * der Index in StrIntervals, Oktave gesondert. Nur Oktavtoene
+     * zaehlen als Oktave. Ueber einer Oktave kommt "+ Okt." dazu. */
     if (npc <= 2) {
         if (cnt == 2) {
             d = nl[1] - nl[0];
@@ -2316,6 +2976,11 @@ ChordName(char *buf, const byte *nl, word cnt)
         return TRUE;
     }
     /* Grundton suchen: erst der Basston, dann die anderen */
+    /* Grundton suchen, zuerst der Basston, dann die anderen
+     * vorhandenen Tonklassen: Maske so drehen, dass der Kandidat auf
+     * Bit 0 liegt (rm), und mit den Mustern vergleichen. Treffer:
+     * Grundtonname (gross/klein nach chordMinor) plus Endung, bei
+     * Umkehrung "/Basston" dahinter. */
     for (k = 0; k < 12; k++) {
         r = (bass + k) % 12;
         if (!(m & (1 << r))) continue;
@@ -2335,6 +3000,10 @@ ChordName(char *buf, const byte *nl, word cnt)
     return FALSE;
 }
 
+/* Notenzeile zeichnen: Papier, beide Systeme mit Schluesseln, alle
+ * klingenden Toene als farbige Notenkoepfe (Kreuz, Hilfslinien,
+ * Oktavzahl bei sehr hohen/tiefen Toenen) und rechts Akkord- und
+ * Notennamen. Ohne Platz (stY1 <= stY0) geschieht nichts. */
 static void
 PaintStaff(void)
 {
@@ -2347,6 +3016,9 @@ PaintStaff(void)
     Boolean any;
 
     if (stY1 <= stY0) return;
+    /* Papierflaeche, je fuenf Linien beider Systeme, Akkoladenstrich
+     * links ueber beide, Schlussstriche rechts je System und die
+     * beiden Schluessel an ihren Ankern. */
     GArea(CL_PAPER);
     GrFillRect(curGs, 0, stY0, W, stY1);
     GLine(CL_STAFF);
@@ -2362,6 +3034,11 @@ PaintStaff(void)
     DrawClef(clefF, NCLEFF, sx0 + sp / 2, yBas + 4 * sp);
 
     /* klingende Toene von tief nach hoch */
+    /* Klingende Toene von tief nach hoch sammeln (hoechstens 24):
+     * nl Note, step Notenstufe (c' = 0, Oktave = 7 Stufen), sh
+     * Oktav-Verschiebung, damit step in -17..17 bleibt, st Kreuz
+     * ja/nein. Sehr hohe/tiefe Toene stehen also versetzt im System
+     * und bekommen eine 8 bzw. 15 daneben. */
     for (i = 0; i < 128 && cnt < 24; i++) {
         if (!keyState[i]) continue;
         nl[cnt] = (byte) i;
@@ -2372,12 +3049,19 @@ PaintStaff(void)
         st[cnt] = pcBlack[i % 12];
         cnt++;
     }
+    /* Notenkopf-Halbachsen aus dem Linienabstand (mindestens 2),
+     * xc = Mitte der Notenkoepfe bei 55 Prozent des Systems. */
     rx = sp * 13 / 20;
     ry = sp / 2;
     if (rx < 2) rx = 2;
     if (ry < 2) ry = 2;
     xc = sx0 + (sx1 - sx0) * 55 / 100;
     for (i = 0; i < cnt; i++) {
+        /* Vorbereiten: Sekunden (Stufenabstand hoechstens 1) bekommen
+         * den Kopf daneben, aber nur im selben System und nicht zwei
+         * hintereinander. Kreuze werden in bis zu 4 Spalten gestaffelt,
+         * damit sie sich nicht ueberdecken (Abstand unter 6 Stufen
+         * braucht eine andere Spalte). */
         /* Sekunden: Notenkopf daneben (nur im selben System) */
         disp[i] = (i > 0 && !disp[i - 1] && step[i] - step[i - 1] <= 1 &&
                    (step[i] >= 0) == (step[i - 1] >= 0));
@@ -2394,6 +3078,11 @@ PaintStaff(void)
             acc[i] = (byte) c;
         }
     }
+        /* Notenkoepfe zeichnen: Hilfslinien oberhalb/unterhalb der
+         * Systeme (jede zweite Stufe ab 12 bzw. -12) und fuer c',
+         * gefuellte Ellipse in Leuchtfarbe mit Tintenrand, Kreuz in
+         * seiner Spalte links davon und ggf. die Oktavzahl rechts
+         * (8 = eine, 15 = zwei Oktaven versetzt zu spielen). */
     for (i = 0; i < cnt; i++) {
         x = xc + (disp[i] ? 2 * rx : 0);
         y = StepY(step[i]);
@@ -2416,6 +3105,9 @@ PaintStaff(void)
     }
 
     /* Akkord und Notennamen rechts */
+    /* Namen rechts daneben, wenn eingeschaltet, Toene klingen und
+     * mindestens 40 Bildpunkte Platz sind. Schriftgroessen aus sp,
+     * begrenzt auf 12..40 (Akkord) und 9..22 (Notennamen). */
     if (!(sShow & SHOW_NAMES) || !cnt) return;
     tx = sx1 + sp * 2;
     if (W - tx < 40) return;
@@ -2425,6 +3117,10 @@ PaintStaff(void)
     fsSmall = (word) (sp * 2);
     if (fsSmall > 22) fsSmall = 22;
     if (fsSmall < 9) fsSmall = 9;
+    /* Akkord-/Intervallname gross und fett; darunter bei einem Ton
+     * seine Frequenz (freq10 = Zehntel-Hz, Komma dazwischen, Note
+     * auf 108 begrenzt), sonst alle Notennamen in Reihen, mit
+     * Umbruch am rechten Rand und Abbruch am unteren Rand. */
     if (ChordName(buf, nl, cnt)) {
         Font(fsBig, TRUE);
         GText(CL_CHORD);
@@ -2460,11 +3156,16 @@ PaintStaff(void)
 
 /* ---- Aufteilung der Flaeche ---- */
 
+/* Aufteilung der Spielflaeche aus W/H, sRange und sShow berechnen:
+ * sichtbarer Umfang lo/hi, Deckel-, Notenzeilen- und Tastatur-
+ * Geometrie in die Layout-Variablen. Wird vor jedem vollen
+ * Zeichnen und bei Bereichs-/Anzeigewechseln aufgerufen. */
 static void
 Layout(void)
 {
     sword stH, feltH, oct;
 
+    /* Oktaven des gewaehlten Umfangs; RG_88 ist der Sonderfall 0. */
     switch (sRange) {
     case RG_2:  oct = 2; break;
     case RG_3:  oct = 3; break;
@@ -2472,6 +3173,9 @@ Layout(void)
     case RG_88: oct = 0; break;
     default:    oct = 4; break;
     }
+        /* Ausschnitt um die Computertastatur (siehe vorhandener
+         * Kommentar), auf 24..108 begrenzt; bei 88 Tasten fest
+         * 21..108 (A bis c'''''). nWhite zaehlt die weissen Tasten. */
     if (oct) {
         /* Ausschnitt um die Computertastatur (c .. f''): bei 2 und 3
          * Oktaven ab ihrem c, bei 4 und 5 eine Oktave tiefer */
@@ -2485,6 +3189,11 @@ Layout(void)
     }
     nWhite = WhiteNum(hi) - WhiteNum(lo) + 1;
 
+    /* Deckel ein Dreizehntel der Hoehe (16..40), Notenzeile 42
+     * Prozent des Rests mit Linienabstand sp = Hoehe/20; zu klein
+     * (sp unter 3) heisst keine Notenzeile. Systeme liegen um die
+     * Mitte, je 2 Linienabstaende Luecke; rechts bleibt Platz fuer
+     * Namen, wenn sie an sind (System endet bei 62 Prozent). */
     lidH = H / 13;
     if (lidH < 16) lidH = 16;
     if (lidH > 40) lidH = 40;
@@ -2502,6 +3211,10 @@ Layout(void)
     yBas = stY0 + stH / 2 + 2 * sp;
     sx0 = 6 + sp;
     sx1 = (sShow & SHOW_NAMES) ? W * 62 / 100 : W - 6 - sp;
+    /* Filzstreifen und Tastatur darunter, kleiner Rand unten;
+     * schwarze Taste 58 Prozent der weissen Breite (mindestens 3)
+     * und 63 Prozent der Tastaturhoehe. Diese Anteile sind
+     * Gestaltungswerte ohne Herleitung im Code. */
     feltH = H / 60 + 3;
     feltY = stY1;
     kY0 = stY1 + feltH;
@@ -2513,6 +3226,8 @@ Layout(void)
     bH = (kY1 - kY0) * 63 / 100;
 }
 
+/* Ganze Spielflaeche zeichnen: Layout, Deckel, Notenzeile, Filz,
+ * Tastatur und der schmale Hintergrundstreifen ganz unten. */
 static void
 PaintAll(void)
 {
@@ -2526,6 +3241,10 @@ PaintAll(void)
 }
 
 /* Direkt zeichnen (ausserhalb von MSG_VIS_DRAW) */
+/* Direktes Zeichnen ausserhalb von MSG_VIS_DRAW beginnen: GState
+ * von KPiano holen (@call MSG_VIS_VUP_CREATE_GSTATE), Nullpunkt auf
+ * die Spielflaeche setzen und in curGs ablegen. FALSE ohne GState
+ * (z. B. Fenster noch nicht offen); dann wird nichts gemalt. */
 static Boolean
 BeginDirect(void)
 {
@@ -2535,6 +3254,8 @@ BeginDirect(void)
     return TRUE;
 }
 
+/* Direktes Zeichnen beenden: GState zerstoeren und curGs loeschen.
+ * Immer als Paar mit BeginDirect, sonst leckt der GState. */
 static void
 EndDirect(void)
 {
@@ -2542,6 +3263,7 @@ EndDirect(void)
     curGs = NullHandle;
 }
 
+/* Nur den Deckel neu zeichnen (Klang, Zeit, Pedal, Liedname). */
 static void
 RedrawLid(void)
 {
@@ -2551,6 +3273,7 @@ RedrawLid(void)
     }
 }
 
+/* Nur den Filzstreifen neu zeichnen (Computertastatur-Bereich). */
 static void
 RedrawFelt(void)
 {
@@ -2561,6 +3284,9 @@ RedrawFelt(void)
 }
 
 /* geaenderte Tasten und Notenzeile nachzeichnen */
+/* Geaenderte Tasten und ggf. die Notenzeile nachzeichnen und die
+ * Merker loeschen; ohne Aenderung geschieht nichts. So wird beim
+ * Spielen nur das Noetige gemalt statt der ganzen Flaeche. */
 static void
 Flush(void)
 {
@@ -2586,6 +3312,10 @@ Flush(void)
  *              Toene, Pedal, Aufnahme (UI-Thread)
  ***********************************************************************/
 
+/* Ereignis in die Aufnahme schreiben, falls gerade aufgenommen
+ * wird. Die Uhr startet beim ersten Ereignis (Stille davor faellt
+ * weg); Zeit in ms aus Ticks (50/3 ms je Tick). Ist das Lied voll,
+ * verwirft SongAdd still weitere Ereignisse. */
 static void
 RecEvent(byte st, byte d1, byte d2)
 {
@@ -2600,6 +3330,8 @@ RecEvent(byte st, byte d1, byte d2)
     SongAdd((now - recT0) * 50UL / 3, st, d1, d2, 0);
 }
 
+/* Taste n als neu zu zeichnen merken (Bit in dirty) und die
+ * Notenzeile ebenfalls; Flush malt das beim naechsten Aufruf. */
 static void
 MarkKey(byte n)
 {
@@ -2607,12 +3339,18 @@ MarkKey(byte n)
     staffDirty = TRUE;
 }
 
+/* Taste n von Herkunft src mit Anschlag vel druecken: Zustand
+ * setzen, Ton an den Prozess melden (@send MSG_KP_NOTE), eigenes
+ * Spiel aufnehmen und Taste zum Neuzeichnen merken. */
 static void
 NoteSet(byte n, byte src, byte vel)
 {
     byte was;
 
     if (n > 127) return;
+    /* Wiedergabe schlaegt eine schon klingende Wiedergabe-Note neu
+     * an (erst aus, dann an). Sonst meldet nur der erste Halter den
+     * Ton an; haelt schon jemand, kommt kein zweiter Anschlag. */
     was = keyState[n];
     if ((src & SRC_SONG) && (was & SRC_SONG)) {
         @send process::MSG_KP_NOTE(n, 0);           /* neu anschlagen */
@@ -2623,6 +3361,8 @@ NoteSet(byte n, byte src, byte vel)
     MarkKey(n);
 }
 
+/* Taste n von Herkunft src loslassen: Bit loeschen, Ton erst aus
+ * melden, wenn kein Halter mehr da ist; eigenes Spiel aufnehmen. */
 static void
 NoteClr(byte n, byte src)
 {
@@ -2633,6 +3373,9 @@ NoteClr(byte n, byte src)
     MarkKey(n);
 }
 
+/* Gesamt-Pedal aus Leertaste, Haken und Wiedergabe bilden und nur
+ * bei Aenderung an den Prozess melden; live = eigenes Spiel, wird
+ * aufgenommen. Deckel neu zeichnen ("Pedal"-Anzeige). */
 static void
 UpdatePedal(Boolean live)
 {
@@ -2646,6 +3389,7 @@ UpdatePedal(Boolean live)
 }
 
 /* alle gespielten Toene einer Herkunft los */
+/* Alle Toene einer Herkunft (oder mehrerer Bits) loslassen. */
 static void
 ReleaseAll(byte src)
 {
@@ -2653,6 +3397,7 @@ ReleaseAll(byte src)
     for (n = 0; n < 128; n++) if (keyState[n] & src) NoteClr((byte) n, src);
 }
 
+/* 1/60-s-Takt fuer Aufnahme/Wiedergabe anhalten, falls er laeuft. */
 static void
 StopTimer(void)
 {
@@ -2662,6 +3407,9 @@ StopTimer(void)
     }
 }
 
+/* 1/60-s-Takt an KContent starten (MSG_KL_TICK), falls er nicht
+ * schon laeuft; TIMER_EVENT_CONTINUAL heisst: immer wieder, bis
+ * StopTimer ihn anhaelt. Die 1 ist der Abstand in Ticks. */
 static void
 StartTimer(void)
 {
@@ -2671,6 +3419,9 @@ StartTimer(void)
     }
 }
 
+/* Aufnahme beenden: noch gehaltene eigene Toene und Pedal als
+ * Aus-Ereignisse abschliessen, Zustand auf leer, Takt aus, Deckel
+ * neu. Ohne Ereignisse bleibt kein Liedname stehen. */
 static void
 StopRecord(void)
 {
@@ -2687,6 +3438,8 @@ StopRecord(void)
     RedrawLid();
 }
 
+/* Wiedergabe beenden: Zustand leer, Takt aus, Wiedergabe-Toene und
+ * Pedal loslassen (nicht aufnehmen), Anzeige nachzeichnen. */
 static void
 StopPlay(void)
 {
@@ -2700,6 +3453,7 @@ StopPlay(void)
     RedrawLid();
 }
 
+/* Aufnahme und Wiedergabe beenden, was immer gerade laeuft. */
 static void
 StopAll(void)
 {
@@ -2707,6 +3461,9 @@ StopAll(void)
     StopPlay();
 }
 
+/* Lied von vorn abspielen: erst alles stoppen, Gesamtzeit aus dem
+ * letzten Ereignis holen, Position und Zeitbasis auf Anfang,
+ * Zustand Wiedergabe, Takt an, Deckel neu. Ohne Lied nichts. */
 static void
 StartPlay(void)
 {
@@ -2726,6 +3483,9 @@ StartPlay(void)
     RedrawLid();
 }
 
+/* Aufnahme starten (oder bei laufender Aufnahme stoppen, wie ein
+ * Umschalter): altes Lied verwerfen, Name "Aufnahme", Uhr noch
+ * nicht gestartet, Zustand Aufnahme, Takt an, Deckel neu. */
 static void
 StartRecord(void)
 {
@@ -2744,6 +3504,10 @@ StartRecord(void)
 }
 
 /* Wiedergabe weiterschalten (je Uhr-Tick) */
+/* Ein Takt (1/60 s) fuer Aufnahme/Wiedergabe: bei Aufnahme nur die
+ * Sekundenanzeige nachfuehren, bei Wiedergabe alle faelligen
+ * Ereignisse ausfuehren und am Ende (0,8 s nach dem letzten)
+ * stoppen. Laeuft nichts, wird der Takt abgeschaltet. */
 static void
 SeqTick(void)
 {
@@ -2751,6 +3515,8 @@ SeqTick(void)
     KEvent *e;
     word   sec;
 
+    /* Aufnahme: Sekunden seit erstem Ton; Deckel nur bei Wechsel
+     * der angezeigten Sekunde neu zeichnen, nicht jeden Takt. */
     if (songMode == MODE_REC) {
         sec = recStarted ? (word) ((now - recT0) / 60) : 0;
         if (sec != shownSec) {
@@ -2763,6 +3529,11 @@ SeqTick(void)
         StopTimer();
         return;
     }
+    /* Wiedergabe: Liedzeit bestimmen, Block sperren und alle
+     * Ereignisse bis zu dieser Zeit der Reihe nach ausfuehren
+     * (Note an/aus, Pedal). NoteSet/NoteClr senden nur Nachrichten
+     * und zeichnen nicht, darum darf der Block gesperrt bleiben;
+     * Flush malt danach die geaenderten Tasten. */
     ms = SongMs(now);
     e = (KEvent *) MemLock(hSong);
     while (playPos < nEv && e[playPos].t <= ms) {
@@ -2782,6 +3553,8 @@ SeqTick(void)
     }
     MemUnlock(hSong);
     Flush();
+    /* Sekundenanzeige nachfuehren und 800 ms nach dem letzten
+     * Ereignis die Wiedergabe beenden (Ausklang bleibt hoerbar). */
     sec = (word) (ms / 1000);
     if (sec != shownSec) {
         shownSec = sec;
@@ -2791,6 +3564,10 @@ SeqTick(void)
 }
 
 /* Computertastatur verschieben; Tastatur folgt, wenn noetig */
+/* Computertastatur auf Grundnote b (c, 24..84) verschieben:
+ * gehaltene Tasten erst loslassen, dann Lage setzen. Ausser bei
+ * 88 Tasten wandert der sichtbare Ausschnitt mit (Layout plus
+ * volles Neuzeichnen), sonst nur der Filzstreifen. */
 static void
 SetKbBase(sword b)
 {
@@ -2809,9 +3586,15 @@ SetKbBase(sword b)
 /* Computertastatur (deutsche Belegung):
  * untere Reihe  Y S X D C V G B H N J M , L . oe -   = c .. e'
  * obere Reihe   Q 2 W 3 E R 5 T 6 Z 7 U I 9 O 0 P ue = c' .. f'' */
+/* Tastenreihen als Zeichenketten in Halbton-Reihenfolge; die
+ * Position in der Zeichenkette ist der Abstand zur Grundnote.
+ * Die Oktalwerte sind oe und ue im GEOS-Zeichensatz. */
 static const char kLow[] = "ysxdcvgbhnjm,l.\232-";
 static const char kHigh[] = "q2w3er5t6z7ui9o0p\237";
 
+/* Zeichen der Computertastatur in eine MIDI-Note uebersetzen oder
+ * NO_NOTE: Grossbuchstaben und Oe/Ue werden klein gemacht, untere
+ * Reihe ab sKbBase, obere Reihe eine Oktave hoeher. */
 static byte
 CharToNote(byte ch)
 {
@@ -2829,6 +3612,8 @@ CharToNote(byte ch)
     return NO_NOTE;
 }
 
+/* Vollbild umschalten: Hauptfenster maximieren oder wieder normal,
+ * je nach aktuellem Zustand (synchron per @call erfragt). */
 static void
 Fullscreen(void)
 {
@@ -2839,6 +3624,9 @@ Fullscreen(void)
     }
 }
 
+/* Klang i von der Oberflaeche aus waehlen (Pfeiltasten, geladene
+ * Datei): sInstr setzen, Auswahl in der Bedienleiste nachziehen
+ * (ohne Rueckmeldung, FALSE), Prozess informieren, Deckel neu. */
 static void
 SelectInstrument(word i)
 {
@@ -2850,6 +3638,10 @@ SelectInstrument(word i)
 }
 
 /* Liefert TRUE, wenn die Taste verarbeitet wurde */
+/* Eine Taste der Computertastatur verarbeiten; TRUE, wenn sie
+ * verbraucht wurde. character enthaelt Zeichensatz (oben) und
+ * Zeichen (unten), flags u. a. Loslassen und erster Druck, damit
+ * Tastenwiederholung keine Toene neu anschlaegt. */
 static Boolean
 HandleKey(word character, word flags)
 {
@@ -2859,6 +3651,11 @@ HandleKey(word character, word flags)
     Boolean first = (flags & CF_FIRST_PRESS) != 0;
     byte    n;
 
+    /* Steuertasten: Pfeile verschieben Spiellage bzw. Klang, Esc
+     * schaltet alles aus (Aufnahme/Wiedergabe, eigene Toene, Pedal
+     * samt Haken, Prozess-Alles-aus), F1 Hilfe, F11 Vollbild. Beim
+     * Loslassen oder Wiederholen werden Pfeile/Esc nur als
+     * verbraucht gemeldet, damit nichts anderes sie bekommt. */
     if (ctrl) {
         if (rel || !first) {
             return (lo8 == VC_LEFT || lo8 == VC_RIGHT || lo8 == VC_UP ||
@@ -2895,12 +3692,16 @@ HandleKey(word character, word flags)
         }
         return FALSE;
     }
+    /* Leertaste ist das Haltepedal, solange sie gedrueckt ist. */
     if ((character >> 8) == CS_BSW && lo8 == C_SPACE) {
         if (rel) pedKey = 0;
         else if (first) pedKey = 1;
         UpdatePedal(TRUE);
         return TRUE;
     }
+    /* Spieltaste: beim Loslassen Ton aus, beim ersten Druck Ton an
+     * mit der eingestellten Anschlagstaerke; Anzeige nachziehen.
+     * Unbekannte Zeichen bleiben unverbraucht (FALSE). */
     n = CharToNote(lo8);
     if (n == NO_NOTE) return FALSE;
     if (rel) NoteClr(n, SRC_KBD);
@@ -2910,6 +3711,9 @@ HandleKey(word character, word flags)
 }
 
 /* Taste unter dem Mauszeiger, dazu die Anschlagstaerke */
+/* Taste unter dem Mauspunkt (x, y) und Anschlagstaerke in *vel
+ * liefern, oder NO_NOTE ausserhalb der Tastatur. Weiter vorn
+ * (unten) angeschlagen heisst lauter. */
 static byte
 KeyAt(sword x, sword y, byte *vel)
 {
@@ -2918,11 +3722,16 @@ KeyAt(sword x, sword y, byte *vel)
     byte  n, m;
 
     if (y < kY0 || y >= kY1 || x < kX0 || x >= kX0 + kW) return NO_NOTE;
+    /* Nummer der weissen Taste aus dem X-Anteil, dann die zugehoerige
+     * Note suchen (schwarze ueberspringen, bis die Nummer passt). */
     i = (word) ((((sdword) (x - kX0)) * (sword) nWhite) / kW);
     if (i >= nWhite) i = nWhite - 1;
     /* weisse Taste Nummer i */
     n = lo;
     while (n < hi && (IsBlack(n) || WhiteNum(n) - WhiteNum(lo) < i)) n++;
+        /* Im oberen Bereich koennen schwarze Tasten darueberliegen:
+         * Nachbarn links/rechts pruefen, ob x in ihrer Breite liegt;
+         * dann gilt die schwarze statt der weissen Taste. */
     if (y < kY0 + bH) {
         /* schwarze Tasten links und rechts davon */
         for (m = (n > lo ? n - 1 : n); m <= n + 1 && m <= hi; m++) {
@@ -2935,6 +3744,8 @@ KeyAt(sword x, sword y, byte *vel)
         }
     }
     /* weiter vorn angeschlagen = lauter */
+    /* Anschlag aus der Hoehe auf der Taste: oben 40, vorn bis 127,
+     * bezogen auf die jeweilige Tastenhoehe (schwarz kuerzer). */
     v = 40 + (sword) (((sdword) (y - kY0) * 87) / ((IsBlack(n) ? bH : kY1 - kY0) + 1));
     if (v > 127) v = 127;
     *vel = (byte) v;
@@ -2946,6 +3757,8 @@ KeyAt(sword x, sword y, byte *vel)
  ***********************************************************************/
 
 /* Groesse der Spielflaeche = Groesse der Ansicht */
+/* Groesse der Spielflaeche uebernehmen, aber nur sinnvolle Werte
+ * ueber 40 Bildpunkten; sonst bleibt die alte Groesse stehen. */
 static void
 TakeSize(sword w, sword h)
 {
@@ -2955,11 +3768,17 @@ TakeSize(sword w, sword h)
     }
 }
 
+/* Wunschgroesse der Spielflaeche melden: immer die aktuelle
+ * Ansichts-Groesse W/H, als ein DWORD verpackt. */
 @method KPianoClass, MSG_VIS_RECALC_SIZE
 {
     return MAKE_SIZE_DWORD(W, H);
 }
 
+/* Zeichnen auf Anforderung des Systems: Nullpunkt aus den Grenzen
+ * des Objekts (pself) merken, gelieferten GState sichern, Nullpunkt
+ * verschieben, alles malen, GState wiederherstellen. Danach ist
+ * nichts mehr als geaendert vorgemerkt. */
 @method KPianoClass, MSG_VIS_DRAW
 {
     orgX = pself->VI_bounds.R_left;
@@ -2975,6 +3794,9 @@ TakeSize(sword w, sword h)
 }
 
 /* ganzes Fenster neu zeichnen lassen */
+/* Ganzes Fenster als ungueltig markieren, damit GEOS MSG_VIS_DRAW
+ * schickt: GState holen, Rechteck der Spielflaeche (mit Nullpunkt)
+ * invalidieren und GState wieder zerstoeren. */
 @method KContentClass, MSG_KL_REDRAW
 {
     GStateHandle gs = @call KPiano::MSG_VIS_VUP_CREATE_GSTATE();
@@ -2985,6 +3807,9 @@ TakeSize(sword w, sword h)
 }
 
 /* Ansicht geoeffnet / Fenster groesser oder kleiner: Spielflaeche anpassen */
+/* Neue Ansichts-Groesse uebernehmen, Layout neu rechnen und KPiano
+ * als geometrisch und bildlich ungueltig markieren (verzoegert ueber
+ * die UI-Warteschlange, damit GEOS erst die Groesse setzt). */
 static void
 NewSize(word w, word h)
 {
@@ -2994,6 +3819,8 @@ NewSize(word w, word h)
                                        VUM_DELAYED_VIA_UI_QUEUE);
 }
 
+/* Ansicht geoeffnet: Groesse merken, Oberklasse arbeiten lassen
+ * (@callsuper), dann Spielflaeche anpassen. */
 @method KContentClass, MSG_META_CONTENT_VIEW_WIN_OPENED
 {
     TakeSize((sword) viewWidth, (sword) viewHeight);
@@ -3001,6 +3828,8 @@ NewSize(word w, word h)
     NewSize(viewWidth, viewHeight);
 }
 
+/* Fenster groesser/kleiner: wie beim Oeffnen, plus volles Neu-
+ * zeichnen anstossen, weil sich alle Masse geaendert haben. */
 @method KContentClass, MSG_META_CONTENT_VIEW_SIZE_CHANGED
 {
     TakeSize((sword) viewWidth, (sword) viewHeight);
@@ -3009,6 +3838,9 @@ NewSize(word w, word h)
     @send self::MSG_KL_REDRAW();
 }
 
+/* Tastaturzeichen an den Inhalt: ohne Zusatztasten (Alt/Strg) und
+ * keine reine Zustandstaste zuerst selbst verarbeiten; was
+ * HandleKey nicht verbraucht, geht an die Oberklasse (Menues). */
 @method KContentClass, MSG_META_KBD_CHAR
 {
     if (!(flags & CF_STATE_KEY) &&
@@ -3018,18 +3850,25 @@ NewSize(word w, word h)
     @callsuper();
 }
 
+/* Weitergeleitete Taste (character/flags wie bei MSG_META_KBD_CHAR)
+ * direkt verarbeiten, ohne Oberklasse. */
 @method KContentClass, MSG_KL_KEY
 {
     HandleKey(character, flags);
 }
 
 /* Fenster verliert den Fokus: gespielte Toene aus */
+/* Fenster verliert den Eingabefokus: Oberklasse informieren und
+ * gespielte Toene ausschalten, damit nichts haengen bleibt. */
 @method KContentClass, MSG_META_LOST_SYS_FOCUS_EXCL
 {
     @callsuper();
     @send self::MSG_KL_PANIC();
 }
 
+/* Eigene Toene (Maus/Tastatur) loslassen, Mausnote vergessen,
+ * Leertasten-Pedal loesen und Anzeige nachziehen. Wiedergabe und
+ * Pedal-Haken bleiben bewusst an. */
 @method KContentClass, MSG_KL_PANIC
 {
     ReleaseAll(SRC_MOUSE | SRC_KBD);
@@ -3041,6 +3880,10 @@ NewSize(word w, word h)
     Flush();
 }
 
+/* Maustaste gedrueckt: Punkt in Spielflaechen-Koordinaten umrechnen,
+ * Nachricht als verarbeitet melden, Eingabefokus holen, Taste unter
+ * dem Zeiger anschlagen und die Maus festhalten (Grab), damit auch
+ * Bewegungen ausserhalb noch hier ankommen (Gleiten). */
 @method KPianoClass, MSG_META_START_SELECT
 {
     sword x = (sword) xPosition - orgX;
@@ -3058,6 +3901,9 @@ NewSize(word w, word h)
     @call self::MSG_VIS_GRAB_MOUSE();
 }
 
+/* Maus bewegt sich: Nur mit gedrueckter Taste und spielender Note
+ * gleiten: neue Taste unter dem Zeiger loest die alte ab; ausserhalb
+ * der Tastatur bleibt die alte Note stehen. */
 @method KPianoClass, MSG_META_PTR
 {
     sword x = (sword) xPosition - orgX;
@@ -3076,6 +3922,7 @@ NewSize(word w, word h)
     }
 }
 
+/* Maustaste losgelassen: Maus freigeben und die Mausnote loslassen. */
 @method KPianoClass, MSG_META_END_SELECT
 {
     retVal->flags = MRF_PROCESSED;
@@ -3089,6 +3936,8 @@ NewSize(word w, word h)
     }
 }
 
+/* Klang aus der Bedienleiste (selection): merken, Prozess
+ * informieren (@send) und Deckel mit neuem Namen zeichnen. */
 @method KContentClass, MSG_KL_SET_INSTRUMENT
 {
     sInstr = (byte) selection;
@@ -3096,6 +3945,7 @@ NewSize(word w, word h)
     RedrawLid();
 }
 
+/* Tastaturumfang aus dem Menue: merken, Layout neu, alles neu. */
 @method KContentClass, MSG_KL_SET_RANGE
 {
     sRange = (byte) selection;
@@ -3103,23 +3953,28 @@ NewSize(word w, word h)
     @send self::MSG_KL_REDRAW();
 }
 
+/* Leuchtfarbe aus dem Menue: merken und alles neu zeichnen. */
 @method KContentClass, MSG_KL_SET_LIGHT
 {
     sLight = (byte) selection;
     @send self::MSG_KL_REDRAW();
 }
 
+/* Farbmodus aus dem Menue: sRgb setzen und alles neu zeichnen. */
 @method KContentClass, MSG_KL_SET_COLORS
 {
     sRgb = (selection == COL_RGB);
     @send self::MSG_KL_REDRAW();
 }
 
+/* Anschlagstufe der Computertastatur merken (wirkt ab naechstem Ton). */
 @method KContentClass, MSG_KL_SET_VELO
 {
     sVelo = (byte) selection;
 }
 
+/* Anzeige-Haken (selectedBooleans als Bitmaske): merken, Layout
+ * neu (Notenzeile braucht Platz), alles neu zeichnen. */
 @method KContentClass, MSG_KL_SET_SHOW
 {
     sShow = (byte) selectedBooleans;
@@ -3127,12 +3982,17 @@ NewSize(word w, word h)
     @send self::MSG_KL_REDRAW();
 }
 
+/* Pedal-Haken der Bedienleiste: Zustand merken und Gesamt-Pedal
+ * nachfuehren (wird als eigenes Spiel aufgenommen). */
 @method KContentClass, MSG_KL_SET_PEDAL
 {
     pedBox = (selectedBooleans & 1) ? 1 : 0;
     UpdatePedal(TRUE);
 }
 
+/* Tempo-Zahl geaendert (value ist Festkomma, oberes Wort Prozent):
+ * Bereich pruefen und bei laufender Wiedergabe die Zeitbasis neu
+ * verankern, damit die Liedzeit nicht springt; wirkt sofort. */
 @method KContentClass, MSG_KL_SET_TEMPO
 {
     dword now = TimerGetCount();
@@ -3146,32 +4006,40 @@ NewSize(word w, word h)
     sTempo = t;
 }
 
+/* Aufnahme-Knopf: Aufnahme starten oder stoppen. */
 @method KContentClass, MSG_KL_RECORD
 {
     StartRecord();
 }
 
+/* Abspielen-Knopf: Lied von vorn wiedergeben. */
 @method KContentClass, MSG_KL_PLAY
 {
     StartPlay();
 }
 
+/* Stopp-Knopf: Aufnahme/Wiedergabe beenden. */
 @method KContentClass, MSG_KL_STOP
 {
     StopAll();
 }
 
+/* Vollbild-Menuepunkt: Fenster maximieren/normal umschalten. */
 @method KContentClass, MSG_KL_FULLSCREEN
 {
     Fullscreen();
 }
 
+/* 1/60-s-Takt: Aufnahme-/Wiedergabe-Logik einen Schritt weiter. */
 @method KContentClass, MSG_KL_TICK
 {
     SeqTick();
 }
 
 /* MIDI-Datei geladen (instr: Instrument, 0xfffe = keins, 0xffff = Fehler) */
+/* MIDI-Datei geladen: bei gueltigem Instrument den Klang waehlen,
+ * Deckel neu zeichnen und gleich abspielen; bei Fehler (0xffff)
+ * nur den Deckel auffrischen. */
 @method KContentClass, MSG_KL_SONG_LOADED
 {
     if (instr < NINSTR) SelectInstrument(instr);
