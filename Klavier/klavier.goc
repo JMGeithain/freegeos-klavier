@@ -1,0 +1,3134 @@
+/***********************************************************************
+ *
+ *  PROJEKT:   Klavier 1.0 fuer FreeGEOS
+ *  DATEI:     klavier.goc
+ *
+ *  Mehrstimmiges Tasteninstrument: Fluegel, E-Piano, Cembalo, Kirchen-
+ *  und Jazz-Orgel, Harmonium, Akkordeon, Celesta, Vibraphon, Spieluhr,
+ *  Streicher und Harfe. Grosse Tastatur (2 bis 5 Oktaven oder alle 88
+ *  Tasten), die mit dem Fenster mitwaechst - bis zum ganzen Bildschirm.
+ *  Darueber eine Notenzeile (Violin- und Bassschluessel), die zeigt,
+ *  welche Toene gerade klingen, mit Akkord- und Notennamen. Gedrueckte
+ *  Tasten leuchten farbig. Spielen lassen sich Aufnahmen als MIDI-Datei
+ *  speichern; MIDI-Dateien lassen sich laden und abspielen.
+ *
+ *  Klang: der Prozess-Thread mischt bis zu 10 Stimmen (8 Bit, 11025 Hz)
+ *  und schiebt sie ueber den Sample-Stream an die Soundkarte. Jede Stimme
+ *  blendet von einer hellen Anschlag-Wellenform in die Klang-Wellenform,
+ *  dazu Huellkurve, Tastenstaffelung, Anschlagdynamik, Tremolo, Schwebung
+ *  und Haltepedal; am Ende Hall und weiche Begrenzung. Ohne Soundkarte
+ *  spielen FM-Synthesizer bzw. PC-Lautsprecher die passenden GM-Klaenge.
+ *
+ *  SPDX-License-Identifier: Apache-2.0
+ *  2026 (c) Johannes Moeller, Syhra
+ *
+ ***********************************************************************/
+
+@include <stdapp.goh>
+@include <Objects/helpCC.goh>
+#include <timer.h>
+#include <string.h>
+#include <input.h>
+#include <initfile.h>
+#include <sound.h>
+#include <geode.h>
+#include <file.h>
+#include <uDialog.h>
+
+/***********************************************************************
+ *              Konstanten
+ ***********************************************************************/
+
+#define HELP_FILE   "Klavier Hilfe"
+#define INI_CAT     "Klavier"
+
+#define COL_16      0
+#define COL_RGB     1
+#define OUT_DIGITAL 0
+#define OUT_SYNTH   1
+#define LIGHT_SRC   0           /* Leuchtfarbe nach Herkunft */
+#define LIGHT_RAIN  1           /* Leuchtfarbe je Ton (Regenbogen) */
+
+#define SAMPLE_RATE 11025
+#define BLOCK       32          /* Abtastwerte je Steuerschritt */
+#define CHUNK       256         /* Abtastwerte je Uebergabe an den Stream */
+#define LOOKAHEAD   768         /* so weit rechnen wir der Zeit voraus */
+#define NVOICE      10
+#define NR          6           /* Tonlagen mit eigener Wellentabelle */
+#define ENV_MAX     (32767L << 16)
+#define HALL_MAX    1900
+#define NFM         8           /* Stimmen auf dem FM-Synthesizer */
+#define NO_NOTE     0xff
+
+/* Herkunft eines Tons (Bits in keyState) */
+#define SRC_MOUSE   1
+#define SRC_KBD     2
+#define SRC_SONG    4
+
+/* Tastaturumfang */
+#define RG_2        0
+#define RG_3        1
+#define RG_4        2
+#define RG_5        3
+#define RG_88       4
+
+/* Lied: Aufnahme und Wiedergabe */
+#define MODE_IDLE   0
+#define MODE_REC    1
+#define MODE_PLAY   2
+#define MAXEV       7000
+#define EV_STEP     512
+#define EV_ON       0x90
+#define EV_OFF      0x80
+#define EV_PEDAL    0xb0
+#define EV_TEMPO    0xff
+
+/* Anzeige: Schalter */
+#define SHOW_STAFF  1
+#define SHOW_NAMES  2
+
+typedef struct {
+    dword att;                  /* Anstieg je Block (Q16) */
+    word  d1;                   /* Abfall nach dem Anschlag */
+    byte  lv;                   /* ... bis zu dieser Stufe (%) */
+    word  d2;                   /* langsames Verklingen beim Halten */
+    word  rel;                  /* Ausklang nach dem Loslassen */
+    word  mo;                   /* Blende hell -> Klang */
+    byte  ks;                   /* Tastenstaffel: hohe Toene klingen kuerzer */
+    byte  va;                   /* Anschlag -> Lautstaerke (%) */
+    byte  vb;                   /* Anschlag -> Helligkeit (%) */
+    byte  det;                  /* Schwebung (zweite Stimme, 1/4096) */
+    byte  tdep;                 /* Tremolo-Tiefe (%) */
+    word  tstep;                /* Tremolo-Schritt je Block (8.8) */
+    sbyte oct;                  /* Oktavlage (Halbtoene) */
+    byte  gain;                 /* Pegel */
+} InstrDef;
+
+typedef struct {
+    dword t;                    /* Zeit in ms (beim Laden erst Takt-Ticks) */
+    byte  st;                   /* EV_ON, EV_OFF, EV_PEDAL, EV_TEMPO */
+    byte  d1;
+    byte  d2;
+    byte  d3;
+} KEvent;
+
+@include "kdata.goh"
+
+/***********************************************************************
+ *              Klassen
+ ***********************************************************************/
+
+@class KProcessClass, GenProcessClass;
+    @message void MSG_KP_NOTE(word note, word vel);
+    @message void MSG_KP_PEDAL(word on);
+    @message void MSG_KP_ALL_OFF();
+    @message void MSG_KP_PUMP();
+    @message void MSG_KP_SET_INSTR(word instr);
+    @message (GEN_ITEM_GROUP_APPLY_MSG) MSG_KP_SET_OUTPUT;
+    @message (GEN_ITEM_GROUP_APPLY_MSG) MSG_KP_SET_HALL;
+    @message (GEN_ITEM_GROUP_APPLY_MSG) MSG_KP_SET_VOLUME;
+    @message void MSG_KP_OPEN_MIDI();
+    @message void MSG_KP_SAVE_MIDI();
+    @message (GEN_FILE_SELECTOR_NOTIFICATION_MSG) MSG_KP_OPEN_SELECTED;
+@endc;
+
+@class KContentClass, VisContentClass;
+    @message (GEN_ITEM_GROUP_APPLY_MSG) MSG_KL_SET_INSTRUMENT;
+    @message (GEN_ITEM_GROUP_APPLY_MSG) MSG_KL_SET_RANGE;
+    @message (GEN_ITEM_GROUP_APPLY_MSG) MSG_KL_SET_LIGHT;
+    @message (GEN_ITEM_GROUP_APPLY_MSG) MSG_KL_SET_COLORS;
+    @message (GEN_ITEM_GROUP_APPLY_MSG) MSG_KL_SET_VELO;
+    @message (GEN_BOOLEAN_GROUP_APPLY_MSG) MSG_KL_SET_SHOW;
+    @message (GEN_BOOLEAN_GROUP_APPLY_MSG) MSG_KL_SET_PEDAL;
+    @message (GEN_VALUE_APPLY_MSG) MSG_KL_SET_TEMPO;
+    @message void MSG_KL_RECORD();
+    @message void MSG_KL_PLAY();
+    @message void MSG_KL_STOP();
+    @message void MSG_KL_FULLSCREEN();
+    @message void MSG_KL_TICK();
+    @message void MSG_KL_PANIC();
+    @message void MSG_KL_SONG_LOADED(word instr);
+    @message void MSG_KL_KEY(word character, word flags, word state);
+@endc;
+
+@classdecl KProcessClass, neverSaved;
+@classdecl KContentClass;
+
+/***********************************************************************
+ *              Programmsymbol, Texte
+ ***********************************************************************/
+
+@start AppResource;
+
+@object GenApplicationClass KApp = {
+    GI_visMoniker = list { @KTextMoniker, @KLargeIconMoniker,
+                           @KSmallIconMoniker, @KTinyIconMoniker,
+                           @KMiniIconMoniker };
+    GI_comp = @KPrimary;
+    gcnList(MANUFACTURER_ID_GEOWORKS, GAGCNLT_WINDOWS) = @KPrimary;
+    ATTR_GEN_HELP_FILE = HELP_FILE;
+}
+
+@visMoniker KTextMoniker = "Klavier";
+
+@end AppResource;
+
+@start ICONRESOURCE, data;
+@include "kicon.goh"
+@include "klogo.goh"
+@end ICONRESOURCE;
+
+@start StringsUI, data;
+
+/* Alle Texte, die das Programm selbst zeichnet oder meldet - im ResEdit
+ * uebersetzbar. Felder durch | getrennt. GEOS-Zeichensatz: \212 = ae,
+ * \232 = oe, \237 = ue, \247 = ss, \200 = Ae, \205 = Oe, \206 = Ue. */
+@chunk char StrBrand[]    = "Klavier";
+@chunk char StrInstr[]    = "Fl\237gel|E-Piano|Cembalo|Kirchenorgel|Jazz-Orgel|"
+                            "Harmonium|Akkordeon|Celesta|Vibraphon|Spieluhr|"
+                            "Streicher|Harfe";
+@chunk char StrNotes[]    = "c|cis|d|dis|e|f|fis|g|gis|a|ais|h";
+@chunk char StrRootMaj[]  = "C|Des|D|Es|E|F|Fis|G|As|A|B|H";
+@chunk char StrRootMin[]  = "c|cis|d|es|e|f|fis|g|gis|a|b|h";
+@chunk char StrChords[]   = "-Dur|-Moll| vermindert| \237berm\212\247ig|7|maj7|m7|"
+                            "sus4|sus2|dim7|6|m6|m7b5";
+@chunk char StrIntervals[]= "Prime|kleine Sekunde|gro\247e Sekunde|kleine Terz|"
+                            "gro\247e Terz|Quarte|Tritonus|Quinte|kleine Sexte|"
+                            "gro\247e Sexte|kleine Septime|gro\247e Septime|Oktave";
+@chunk char StrStatus[]   = "Aufnahme|Pedal|Hz|+ Okt.";
+@chunk char StrErrOpen[]  = "Die Datei konnte nicht ge\232ffnet werden.";
+@chunk char StrErrFormat[]= "Das ist keine MIDI-Datei, oder sie ist besch\212digt.";
+@chunk char StrErrEmpty[] = "In dieser MIDI-Datei sind keine Noten f\237r das Klavier.";
+@chunk char StrTooLong[]  = "Die MIDI-Datei ist sehr lang. Es werden nur die ersten "
+                            "7000 Ereignisse gespielt.";
+@chunk char StrErrSave[]  = "Die Datei konnte nicht gespeichert werden.";
+@chunk char StrNothing[]  = "Es gibt noch keine Aufnahme. W\212hle \"Aufnahme\", "
+                            "spiele etwas und dann \"Stopp\".";
+@chunk char StrExists[]   = "Die Datei \"\001\" gibt es schon. Soll sie "
+                            "\237berschrieben werden?";
+@chunk char StrRecName[]  = "Aufnahme";
+
+@end StringsUI;
+
+/***********************************************************************
+ *              Oberflaeche
+ ***********************************************************************/
+
+@start Interface;
+
+@object GenPrimaryClass KPrimary = {
+    GI_comp = @KFileMenu, @KSoundMenu, @KViewMenu, @KToolbar, @KView,
+              @KAboutDialog, @KOpenDialog, @KSaveDialog;
+    HINT_SIZE_WINDOW_AS_DESIRED;
+    HINT_CENTER_WINDOW;
+    ATTR_GEN_HELP_CONTEXT = "TOC";
+}
+
+/* ---------- Datei (Beenden fuegt die UI selbst an) ---------- */
+
+@object GenInteractionClass KFileMenu = {
+    GI_comp = @KMidiGroup, @KInfoTrigger;
+    GII_visibility = GIV_POPUP;
+    ATTR_GEN_INTERACTION_GROUP_TYPE = (GIGT_FILE_MENU);
+}
+@object GenInteractionClass KMidiGroup = {
+    GI_comp = @KOpenTrigger, @KSaveTrigger;
+    GII_visibility = GIV_SUB_GROUP;
+}
+@object GenTriggerClass KOpenTrigger = {
+    GI_visMoniker = 'f', "MIDI-Datei \232ffnen ...";
+    GTI_destination = @KOpenDialog;
+    GTI_actionMsg = MSG_GEN_INTERACTION_INITIATE;
+    HINT_TRIGGER_BRINGS_UP_WINDOW;
+}
+@object GenTriggerClass KSaveTrigger = {
+    GI_visMoniker = 's', "Aufnahme als MIDI-Datei speichern ...";
+    GTI_destination = @KSaveDialog;
+    GTI_actionMsg = MSG_GEN_INTERACTION_INITIATE;
+    HINT_TRIGGER_BRINGS_UP_WINDOW;
+}
+@object GenTriggerClass KInfoTrigger = {
+    GI_visMoniker = 'I', "Info \237ber Klavier";
+    GTI_destination = @KAboutDialog;
+    GTI_actionMsg = MSG_GEN_INTERACTION_INITIATE;
+    HINT_TRIGGER_BRINGS_UP_WINDOW;
+}
+
+/* Info-Fenster wie bei GeoMoorhuhn lite, Rechner, Metronom und GeoSynthy */
+@object GenInteractionClass KAboutDialog = {
+    GI_visMoniker = "Info \237ber Klavier";
+    GI_comp = @KAboutLine1, @KAboutLine2, @KAboutLogoGlyph,
+              @KAboutLine4, @KAboutLine5, @KAboutOK;
+    GII_visibility = GIV_DIALOG;
+    GII_attrs = @default | GIA_MODAL | GIA_NOT_USER_INITIATABLE;
+    HINT_CENTER_CHILDREN_HORIZONTALLY;
+}
+@object GenGlyphClass KAboutLine1 = { GI_visMoniker = "Klavier"; }
+@object GenGlyphClass KAboutLine2 = { GI_visMoniker = "Version 1.0"; }
+@object GenGlyphClass KAboutLogoGlyph = { GI_visMoniker = list { @MAboutLogo }; }
+@object GenGlyphClass KAboutLine4 = { GI_visMoniker = "2026 \251 by M\232llerjaner"; }
+@object GenGlyphClass KAboutLine5 = { GI_visMoniker = "Johannes M\232ller, Syhra"; }
+@object GenTriggerClass KAboutOK = {
+    GI_visMoniker = @VMO_CANCEL, "OK";
+    GI_attrs = @default | GA_SIGNAL_INTERACTION_COMPLETE;
+    HINT_SEEK_REPLY_BAR;
+    HINT_DEFAULT_DEFAULT_ACTION;
+}
+
+/* MIDI-Datei oeffnen */
+@object GenInteractionClass KOpenDialog = {
+    GI_visMoniker = "MIDI-Datei \232ffnen";
+    GI_comp = @KOpenSel, @KOpenOK, @KOpenCancel;
+    GII_type = GIT_COMMAND;
+    GII_visibility = GIV_DIALOG;
+    GII_attrs = @default | GIA_NOT_USER_INITIATABLE | GIA_MODAL;
+}
+@object GenFileSelectorClass KOpenSel = {
+    GFSI_fileCriteria = FSFC_MASK_CASE_INSENSITIVE | FSFC_DIRS |
+                        FSFC_NON_GEOS_FILES;
+    GFSI_destination = process;
+    GFSI_notificationMsg = MSG_KP_OPEN_SELECTED;
+    ATTR_GEN_PATH_DATA = { SP_DOCUMENT, "." };
+    ATTR_GEN_FILE_SELECTOR_NAME_MASK = { "*.MID" };
+    HINT_FILE_SELECTOR_NUMBER_OF_FILES_TO_SHOW = 10;
+}
+@object GenTriggerClass KOpenOK = {
+    GI_visMoniker = 'f', "\205ffnen";
+    GI_attrs = @default | GA_SIGNAL_INTERACTION_COMPLETE;
+    GTI_destination = process;
+    GTI_actionMsg = MSG_KP_OPEN_MIDI;
+    HINT_SEEK_REPLY_BAR;
+    HINT_DEFAULT_DEFAULT_ACTION;
+}
+@object GenTriggerClass KOpenCancel = {
+    GI_attrs = @default | GA_SIGNAL_INTERACTION_COMPLETE;
+    HINT_SEEK_REPLY_BAR;
+    ATTR_GEN_TRIGGER_INTERACTION_COMMAND = IC_DISMISS;
+}
+
+/* Aufnahme speichern - aufgebaut wie im PDF-Betrachter */
+@object GenInteractionClass KSaveDialog = {
+    GI_visMoniker = "Aufnahme als MIDI-Datei speichern";
+    GI_comp = @KSaveSel, @KSaveName, @KSaveOK, @KSaveCancel;
+    GII_type = GIT_COMMAND;
+    GII_visibility = GIV_DIALOG;
+    GII_attrs = @default | GIA_NOT_USER_INITIATABLE | GIA_MODAL;
+}
+@object GenFileSelectorClass KSaveSel = {
+    GFSI_fileCriteria = FSFC_MASK_CASE_INSENSITIVE | FSFC_DIRS |
+                        FSFC_NON_GEOS_FILES;
+    GFSI_attrs = @default | FSA_SHOW_FILES_DISABLED;
+    ATTR_GEN_PATH_DATA = { SP_DOCUMENT, "." };
+    ATTR_GEN_FILE_SELECTOR_NAME_MASK = { "*.MID" };
+    HINT_FILE_SELECTOR_NUMBER_OF_FILES_TO_SHOW = 8;
+}
+/* DOS-Datei: Name 8.3 */
+@object GenTextClass KSaveName = {
+    GI_visMoniker = 'N', "Name:";
+    GTXI_text = "LIED.MID";
+    GTXI_attrs = @default | GTA_SINGLE_LINE_TEXT;
+    GTXI_maxLength = 12;
+    ATTR_GEN_TEXT_LEGAL_DOS_FILENAMES;
+    ATTR_GEN_TEXT_MAKE_UPPERCASE;
+    ATTR_GEN_TEXT_SET_OBJECT_ENABLED_WHEN_TEXT_EXISTS = @KSaveOK;
+    HINT_FIXED_SIZE = { SST_AVG_CHAR_WIDTHS | 14, 0, 0 };
+    HINT_DEFAULT_FOCUS;
+}
+@object GenTriggerClass KSaveOK = {
+    GI_visMoniker = 'p', "Speichern";
+    GI_attrs = @default | GA_SIGNAL_INTERACTION_COMPLETE;
+    GTI_destination = process;
+    GTI_actionMsg = MSG_KP_SAVE_MIDI;
+    HINT_SEEK_REPLY_BAR;
+    HINT_DEFAULT_DEFAULT_ACTION;
+}
+@object GenTriggerClass KSaveCancel = {
+    GI_attrs = @default | GA_SIGNAL_INTERACTION_COMPLETE;
+    HINT_SEEK_REPLY_BAR;
+    ATTR_GEN_TRIGGER_INTERACTION_COMMAND = IC_DISMISS;
+}
+
+/* ---------- Klang ---------- */
+
+@object GenInteractionClass KSoundMenu = {
+    GI_visMoniker = 'K', "Klang";
+    GI_comp = @KHallMenu, @KVolMenu, @KVeloMenu, @KOutGroup;
+    GII_visibility = GIV_POPUP;
+}
+
+@object GenInteractionClass KHallMenu = {
+    GI_visMoniker = 'H', "Hall";
+    GI_comp = @KHallList;
+    GII_visibility = GIV_POPUP;
+}
+@object GenItemGroupClass KHallList = {
+    GI_comp = @KHall0, @KHall1, @KHall2, @KHall3;
+    GIGI_selection = 1;
+    GIGI_destination = process;
+    GIGI_applyMsg = MSG_KP_SET_HALL;
+}
+@object GenItemClass KHall0 = { GI_visMoniker = 'o', "ohne";    GII_identifier = 0; }
+@object GenItemClass KHall1 = { GI_visMoniker = 'Z', "Zimmer";  GII_identifier = 1; }
+@object GenItemClass KHall2 = { GI_visMoniker = 'S', "Saal";    GII_identifier = 2; }
+@object GenItemClass KHall3 = { GI_visMoniker = 'K', "Kirche";  GII_identifier = 3; }
+
+@object GenInteractionClass KVolMenu = {
+    GI_visMoniker = 'L', "Lautst\212rke";
+    GI_comp = @KVolList;
+    GII_visibility = GIV_POPUP;
+}
+@object GenItemGroupClass KVolList = {
+    GI_comp = @KVol1, @KVol2, @KVol3, @KVol4;
+    GIGI_selection = 75;
+    GIGI_destination = process;
+    GIGI_applyMsg = MSG_KP_SET_VOLUME;
+}
+@object GenItemClass KVol1 = { GI_visMoniker = 'l', "leise";      GII_identifier = 30; }
+@object GenItemClass KVol2 = { GI_visMoniker = 'm', "mittel";     GII_identifier = 50; }
+@object GenItemClass KVol3 = { GI_visMoniker = 'a', "laut";       GII_identifier = 75; }
+@object GenItemClass KVol4 = { GI_visMoniker = 's', "sehr laut";  GII_identifier = 100; }
+
+@object GenInteractionClass KVeloMenu = {
+    GI_visMoniker = 'A', "Anschlag der Computertastatur";
+    GI_comp = @KVeloList;
+    GII_visibility = GIV_POPUP;
+}
+@object GenItemGroupClass KVeloList = {
+    GI_comp = @KVelo0, @KVelo1, @KVelo2;
+    GIGI_selection = 1;
+    GIGI_destination = @KContent;
+    GIGI_applyMsg = MSG_KL_SET_VELO;
+}
+@object GenItemClass KVelo0 = { GI_visMoniker = 'w', "weich";     GII_identifier = 0; }
+@object GenItemClass KVelo1 = { GI_visMoniker = 'm', "mittel";    GII_identifier = 1; }
+@object GenItemClass KVelo2 = { GI_visMoniker = 'k', "kr\212ftig"; GII_identifier = 2; }
+
+@object GenInteractionClass KOutGroup = {
+    GI_comp = @KOutList;
+    GII_visibility = GIV_SUB_GROUP;
+}
+@object GenItemGroupClass KOutList = {
+    GI_comp = @KOutDigital, @KOutSynth;
+    GIGI_selection = OUT_DIGITAL;
+    GIGI_destination = process;
+    GIGI_applyMsg = MSG_KP_SET_OUTPUT;
+}
+@object GenItemClass KOutDigital = {
+    GI_visMoniker = 'o', "Soundkarte (alle Kl\212nge)";
+    GII_identifier = OUT_DIGITAL;
+}
+@object GenItemClass KOutSynth = {
+    GI_visMoniker = 'P', "FM-Synthesizer / PC-Lautsprecher";
+    GII_identifier = OUT_SYNTH;
+}
+
+/* ---------- Ansicht ---------- */
+
+@object GenInteractionClass KViewMenu = {
+    GI_visMoniker = 'A', "Ansicht";
+    GI_comp = @KFullTrigger, @KRangeMenu, @KShowGroup, @KLightGroup,
+              @KColorGroup;
+    GII_visibility = GIV_POPUP;
+}
+@object GenTriggerClass KFullTrigger = {
+    GI_visMoniker = 'V', "Vollbild ein/aus (F11)";
+    GTI_destination = @KContent;
+    GTI_actionMsg = MSG_KL_FULLSCREEN;
+}
+@object GenInteractionClass KRangeMenu = {
+    GI_visMoniker = 'T', "Tastatur";
+    GI_comp = @KRangeList;
+    GII_visibility = GIV_POPUP;
+}
+@object GenItemGroupClass KRangeList = {
+    GI_comp = @KRg2, @KRg3, @KRg4, @KRg5, @KRg88;
+    GIGI_selection = RG_4;
+    GIGI_destination = @KContent;
+    GIGI_applyMsg = MSG_KL_SET_RANGE;
+}
+@object GenItemClass KRg2  = { GI_visMoniker = '2', "2 Oktaven (gro\247e Tasten)"; GII_identifier = RG_2; }
+@object GenItemClass KRg3  = { GI_visMoniker = '3', "3 Oktaven";   GII_identifier = RG_3; }
+@object GenItemClass KRg4  = { GI_visMoniker = '4', "4 Oktaven";   GII_identifier = RG_4; }
+@object GenItemClass KRg5  = { GI_visMoniker = '5', "5 Oktaven";   GII_identifier = RG_5; }
+@object GenItemClass KRg88 = { GI_visMoniker = '8', "88 Tasten (Konzertfl\237gel)"; GII_identifier = RG_88; }
+
+@object GenBooleanGroupClass KShowGroup = {
+    GI_comp = @KShowStaff, @KShowNames;
+    GBGI_selectedBooleans = SHOW_STAFF | SHOW_NAMES;
+    GBGI_destination = @KContent;
+    GBGI_applyMsg = MSG_KL_SET_SHOW;
+}
+@object GenBooleanClass KShowStaff = {
+    GI_visMoniker = 'N', "Notenzeile";
+    GBI_identifier = SHOW_STAFF;
+}
+@object GenBooleanClass KShowNames = {
+    GI_visMoniker = 'k', "Akkord- und Notennamen";
+    GBI_identifier = SHOW_NAMES;
+}
+@object GenInteractionClass KLightGroup = {
+    GI_comp = @KLightList;
+    GII_visibility = GIV_SUB_GROUP;
+}
+@object GenItemGroupClass KLightList = {
+    GI_comp = @KLightSrc, @KLightRain;
+    GIGI_selection = LIGHT_SRC;
+    GIGI_destination = @KContent;
+    GIGI_applyMsg = MSG_KL_SET_LIGHT;
+}
+@object GenItemClass KLightSrc = {
+    GI_visMoniker = 'b', "Tasten leuchten blau (Wiedergabe gr\237n)";
+    GII_identifier = LIGHT_SRC;
+}
+@object GenItemClass KLightRain = {
+    GI_visMoniker = 'R', "Tasten leuchten in Regenbogenfarben";
+    GII_identifier = LIGHT_RAIN;
+}
+@object GenInteractionClass KColorGroup = {
+    GI_comp = @KColorList;
+    GII_visibility = GIV_SUB_GROUP;
+}
+@object GenItemGroupClass KColorList = {
+    GI_comp = @KCol16, @KColRGB;
+    GIGI_selection = COL_RGB;
+    GIGI_destination = @KContent;
+    GIGI_applyMsg = MSG_KL_SET_COLORS;
+}
+@object GenItemClass KCol16 = {
+    GI_visMoniker = 'F', "16 Farben";
+    GII_identifier = COL_16;
+}
+@object GenItemClass KColRGB = {
+    GI_visMoniker = 'E', "Echtfarben (RGB)";
+    GII_identifier = COL_RGB;
+}
+
+/* ---------- Bedienleiste ---------- */
+
+@object GenInteractionClass KToolbar = {
+    GI_comp = @KInstrBox, @KPedalGroup, @KRecTrigger, @KPlayTrigger,
+              @KStopTrigger, @KTempoValue;
+    HINT_ORIENT_CHILDREN_HORIZONTALLY;
+    HINT_CENTER_CHILDREN_VERTICALLY;
+    HINT_EXPAND_WIDTH_TO_FIT_PARENT;
+    HINT_FULL_JUSTIFY_CHILDREN_HORIZONTALLY;
+}
+/* Aufklapplisten zeigen ihren eigenen Namen nicht: Rahmen mit Namen */
+@object GenInteractionClass KInstrBox = {
+    GI_visMoniker = 'l', "Klang:";
+    GI_comp = @KInstrList;
+    HINT_PLACE_MONIKER_TO_LEFT;
+    HINT_CENTER_CHILDREN_VERTICALLY;
+}
+@object GenItemGroupClass KInstrList = {
+    GI_comp = @KIn0, @KIn1, @KIn2, @KIn3, @KIn4, @KIn5, @KIn6, @KIn7,
+              @KIn8, @KIn9, @KIn10, @KIn11;
+    GIGI_selection = 0;
+    GIGI_destination = @KContent;
+    GIGI_applyMsg = MSG_KL_SET_INSTRUMENT;
+    HINT_ITEM_GROUP_MINIMIZE_SIZE;
+    HINT_ITEM_GROUP_DISPLAY_CURRENT_SELECTION;
+}
+@object GenItemClass KIn0  = { GI_visMoniker = "Fl\237gel";       GII_identifier = 0; }
+@object GenItemClass KIn1  = { GI_visMoniker = "E-Piano";         GII_identifier = 1; }
+@object GenItemClass KIn2  = { GI_visMoniker = "Cembalo";         GII_identifier = 2; }
+@object GenItemClass KIn3  = { GI_visMoniker = "Kirchenorgel";    GII_identifier = 3; }
+@object GenItemClass KIn4  = { GI_visMoniker = "Jazz-Orgel";      GII_identifier = 4; }
+@object GenItemClass KIn5  = { GI_visMoniker = "Harmonium";       GII_identifier = 5; }
+@object GenItemClass KIn6  = { GI_visMoniker = "Akkordeon";       GII_identifier = 6; }
+@object GenItemClass KIn7  = { GI_visMoniker = "Celesta";         GII_identifier = 7; }
+@object GenItemClass KIn8  = { GI_visMoniker = "Vibraphon";       GII_identifier = 8; }
+@object GenItemClass KIn9  = { GI_visMoniker = "Spieluhr";        GII_identifier = 9; }
+@object GenItemClass KIn10 = { GI_visMoniker = "Streicher";       GII_identifier = 10; }
+@object GenItemClass KIn11 = { GI_visMoniker = "Harfe";           GII_identifier = 11; }
+
+@object GenBooleanGroupClass KPedalGroup = {
+    GI_comp = @KPedalBool;
+    GBGI_destination = @KContent;
+    GBGI_applyMsg = MSG_KL_SET_PEDAL;
+}
+@object GenBooleanClass KPedalBool = {
+    GI_visMoniker = 'P', "Pedal";
+    GBI_identifier = 1;
+}
+@object GenTriggerClass KRecTrigger = {
+    GI_visMoniker = 'u', "Aufnahme";
+    GTI_destination = @KContent;
+    GTI_actionMsg = MSG_KL_RECORD;
+}
+@object GenTriggerClass KPlayTrigger = {
+    GI_visMoniker = 'b', "Abspielen";
+    GTI_destination = @KContent;
+    GTI_actionMsg = MSG_KL_PLAY;
+}
+@object GenTriggerClass KStopTrigger = {
+    GI_visMoniker = 'S', "Stopp";
+    GTI_destination = @KContent;
+    GTI_actionMsg = MSG_KL_STOP;
+}
+@object GenValueClass KTempoValue = {
+    GI_visMoniker = 'T', "Tempo %:";
+    GVLI_value = MakeWWFixed(100);
+    GVLI_minimum = MakeWWFixed(25);
+    GVLI_maximum = MakeWWFixed(200);
+    GVLI_increment = MakeWWFixed(5);
+    GVLI_destination = @KContent;
+    GVLI_applyMsg = MSG_KL_SET_TEMPO;
+}
+
+/* ---------- Spielflaeche: waechst mit dem Fenster ---------- */
+
+@object GenViewClass KView = {
+    GVI_content = @KContent;
+    GVI_attrs = @default | GVA_FOCUSABLE | GVA_SEND_ALL_KBD_CHARS;
+    GVI_color = { C_BLACK, 0, 0, 0 };
+    HINT_EXPAND_WIDTH_TO_FIT_PARENT;
+    HINT_EXPAND_HEIGHT_TO_FIT_PARENT;
+    HINT_INITIAL_SIZE = { SST_PIXELS | 616, SST_PIXELS | 330, 0 };
+    HINT_MINIMUM_SIZE = { SST_PIXELS | 300, SST_PIXELS | 140, 0 };
+    HINT_DEFAULT_FOCUS;
+    HINT_DEFAULT_TARGET;
+}
+
+@end Interface;
+
+@start Content;
+
+@object KContentClass KContent = {
+    VCNI_view = KView;
+    VCNI_attrs = @default | VCNA_SAME_WIDTH_AS_VIEW | VCNA_SAME_HEIGHT_AS_VIEW;
+}
+
+@end Content;
+
+/***********************************************************************
+ *              Gemeinsamer Zustand (beide Threads lesen)
+ ***********************************************************************/
+
+static byte    sInstr;              /* Instrument 0..NINSTR-1 */
+static byte    sRgb = 1;
+static byte    sOut = OUT_DIGITAL;
+static byte    sHall = 1;
+static byte    sVol = 75;
+static byte    sVelo = 1;
+static byte    sRange = RG_4;
+static byte    sShow = SHOW_STAFF | SHOW_NAMES;
+static byte    sLight = LIGHT_SRC;
+static byte    sKbBase = 48;        /* Note der Taste Y (c) */
+static word    sTempo = 100;
+
+/* Lied (Aufnahme oder geladene MIDI-Datei) - immer nur ein Thread daran */
+static MemHandle hSong;
+static word    nEv;
+static word    capEv;
+static char    songName[40];
+static byte    songMode;            /* MODE_..., nur der UI-Thread aendert */
+
+#define STR(o)  ((char *) LMemDeref(o))
+
+/***********************************************************************
+ *              Klangerzeugung (Prozess-Thread)
+ ***********************************************************************/
+
+#pragma code_seg("SynthCode")
+
+typedef struct {
+    byte   on;                      /* 0 frei */
+    byte   note;                    /* Taste */
+    byte   down;                    /* Taste noch gedrueckt */
+    byte   st;                      /* 1 Anstieg, 2 Halten, 3 Ausklang */
+    byte   rng;                     /* Wellentabelle */
+    byte   amp0;                    /* Anschlag 0..127 */
+    dword  ph, inc, ph2, inc2;
+    sdword env;
+    word   lev;                     /* langsames Verklingen, Q15 */
+    word   mor;                     /* Blende hell -> Klang, Q15 */
+    word   cD1, cD2, cRel;
+    word   age;
+} Voice;
+
+static sbyte   waveA[NR][256];
+static sbyte   waveB[NR][256];
+static sdword  wacc[256];
+static Voice   voice[NVOICE];
+static word    ageCnt;
+static Boolean pedal;
+static word    tremPh;
+static sdword  mix[BLOCK];          /* 32 Bit: zehn laute Stimmen passen */
+static byte    outBuf[CHUNK];
+static sword   comb1[HALL_MAX], comb2[HALL_MAX];
+static sword   lp1, lp2;
+static word    hp1, hp2;
+static word    tailBlocks;
+
+/* hoechster Teilton je Tonlage (unter 5,4 kHz) */
+static const byte rangeH[NR] = { NH, 21, 10, 5, 2, 1 };
+/* Hall: Laenge 1, Laenge 2, Rueckkopplung, Anteil */
+static const word hallTab[4][4] = {
+    { 1, 1, 0, 0 }, { 347, 461, 150, 80 }, { 797, 1031, 185, 100 },
+    { 1499, 1873, 214, 120 }
+};
+
+static MemHandle hStream;
+static Boolean   dacOn;
+static Boolean   timerPending;
+static TimerHandle hTimer;
+static word      timerId;
+static dword     t0, sent;
+static word      idleTicks;
+
+static MemHandle hFm[NFM];
+static byte      fmNote[NFM];
+static byte      fmDown[NFM];
+static byte      nFm;
+static byte      fmNext;
+
+static byte
+RangeOf(word n)
+{
+    if (n < 48) return 0;
+    if (n < 60) return 1;
+    if (n < 72) return 2;
+    if (n < 84) return 3;
+    if (n < 96) return 4;
+    return 5;
+}
+
+/* Note -> Phasenschritt je Abtastwert */
+static dword
+NoteInc(word n)
+{
+    if (n > 119) n = 119;
+    return incTab[n % 12] >> (9 - n / 12);
+}
+
+/* Wellentabellen eines Instruments: je Tonlage nur so viele Teiltoene,
+ * wie unter die halbe Abtastrate passen. Alle Lagen mit dem Massstab der
+ * tiefsten Lage, damit der Klang ueber die Tastatur gleich laut bleibt. */
+static void
+BuildWave(const byte *harm, sbyte (*dst)[256])
+{
+    word   r, h, k, nh;
+    sdword peak = 1, v, scale = 1;
+    byte   a, ph;
+
+    for (r = 0; r < NR; r++) {
+        nh = rangeH[r];
+        memset(wacc, 0, sizeof(wacc));
+        for (h = 1; h <= nh; h++) {
+            a = harm[h - 1];
+            if (!a) continue;
+            ph = (byte) (h * h * 23);       /* Phasen streuen: weniger Spitzen */
+            if (h == 1) ph = 0;
+            for (k = 0; k < 256; k++) {
+                wacc[k] += (sdword) a * sin256[(byte) (k * h + ph)];
+            }
+        }
+        if (r == 0) {
+            for (k = 0; k < 256; k++) {
+                v = wacc[k] < 0 ? -wacc[k] : wacc[k];
+                if (v > peak) peak = v;
+            }
+            scale = peak / 120 + 1;
+        }
+        for (k = 0; k < 256; k++) {
+            v = wacc[k] / scale;
+            if (v > 127) v = 127;
+            if (v < -127) v = -127;
+            dst[r][k] = (sbyte) v;
+        }
+    }
+}
+
+static void
+SilenceAll(void)
+{
+    word i;
+    for (i = 0; i < NVOICE; i++) voice[i].on = 0;
+}
+
+static void
+SetInstrument(word i)
+{
+    if (i >= NINSTR) i = 0;
+    SilenceAll();
+    sInstr = (byte) i;
+    BuildWave(harmA[i], waveA);
+    BuildWave(harmB[i], waveB);
+}
+
+static word
+Scaled(word c, word f)
+{
+    dword v = ((dword) c * f) >> 6;
+    return (word) (v > 32767 ? 32767 : v);
+}
+
+static void
+VcStart(word note, word vel)
+{
+    const InstrDef *in = &instTab[sInstr];
+    Voice *v = 0;
+    word   i, f, snd, a;
+    sword  ks;
+    Boolean again = FALSE;
+
+    /* gleiche Taste: neu anschlagen (ohne Knacken: Huellkurve laeuft weiter) */
+    for (i = 0; i < NVOICE; i++) {
+        if (voice[i].on && voice[i].note == note) { v = &voice[i]; again = TRUE; break; }
+    }
+    if (!v) {
+        for (i = 0; i < NVOICE; i++) {
+            if (!voice[i].on) { v = &voice[i]; v->ph = 0; v->ph2 = 0x40000000UL; break; }
+        }
+    }
+    if (!v) {
+        /* stehlen: leisester ausklingender Ton, sonst der aelteste */
+        for (i = 0; i < NVOICE; i++) {
+            if (voice[i].st == 3 && (!v || voice[i].env < v->env)) v = &voice[i];
+        }
+        if (!v) {
+            v = &voice[0];
+            for (i = 1; i < NVOICE; i++) {
+                if ((word) (ageCnt - voice[i].age) > (word) (ageCnt - v->age)) v = &voice[i];
+            }
+        }
+    }
+    snd = (word) ((sword) note + in->oct);
+    if ((sword) snd < 12) snd = 12;
+    if (snd > 119) snd = 119;
+    v->note = (byte) note;
+    v->inc = NoteInc(snd);
+    v->inc2 = in->det ? v->inc + (v->inc >> 12) * in->det : 0;
+    v->rng = RangeOf(snd);
+    if (vel > 127) vel = 127;
+    a = 127 - (in->va * (127 - vel)) / 100;
+    v->amp0 = (byte) ((a * a / 127 + a) / 2);   /* zwischen linear und quadratisch */
+    v->mor = (word) (((dword) (127 - vel) * in->vb * 258) / 100);
+    if (v->mor > 32767) v->mor = 32767;
+    if (!again) v->env = 0;
+    v->st = 1;
+    v->lev = 32767;
+    v->down = 1;
+    v->on = 1;
+    v->age = ++ageCnt;
+    ks = 64 + (sword) (((sword) in->ks * ((sword) note - 60)) / 32);
+    if (ks < 24) ks = 24;
+    if (ks > 255) ks = 255;
+    f = (word) ks;
+    v->cD1 = Scaled(in->d1, f);
+    v->cD2 = Scaled(in->d2, f);
+    v->cRel = Scaled(in->rel, f);
+    tailBlocks = sHall ? 1300 : 40;
+}
+
+static void
+VcStop(word note)
+{
+    word i;
+    for (i = 0; i < NVOICE; i++) {
+        if (voice[i].on && voice[i].note == note && voice[i].down) {
+            voice[i].down = 0;
+            if (!pedal) voice[i].st = 3;
+        }
+    }
+}
+
+static void
+PedalSet(Boolean on)
+{
+    word i;
+    pedal = on;
+    if (on) return;
+    for (i = 0; i < NVOICE; i++) {
+        if (voice[i].on && !voice[i].down) voice[i].st = 3;
+    }
+}
+
+/* Steuerung je Block; liefert die Lautstaerke 0..255 */
+static word
+VoiceControl(Voice *v, const InstrDef *in)
+{
+    sdword tgt;
+    dword  a;
+
+    switch (v->st) {
+    case 1:
+        if ((dword) (ENV_MAX - v->env) <= in->att) {
+            v->env = ENV_MAX;
+            v->st = 2;
+        } else {
+            v->env += (sdword) in->att;
+        }
+        break;
+    case 2:
+        if (v->cD1) {
+            tgt = ((sdword) in->lv * 32767L / 100) << 16;
+            v->env += ((tgt - v->env) >> 15) * (sdword) v->cD1;
+        }
+        if (v->cD2) v->lev -= (word) (((dword) v->lev * v->cD2) >> 15);
+        break;
+    default:
+        v->env -= (v->env >> 15) * (sdword) v->cRel;
+        if (v->env < (24L << 16)) {
+            v->on = 0;
+            return 0;
+        }
+        break;
+    }
+    if (in->mo) v->mor += (word) (((dword) (32767 - v->mor) * in->mo) >> 15);
+    a = ((dword) (v->env >> 16) * v->lev) >> 15;
+    a = (a * v->amp0) >> 14;                    /* 0..254 */
+    return (word) a;
+}
+
+/* Ein Abschnitt von CHUNK Abtastwerten nach outBuf */
+static void
+RenderChunk(void)
+{
+    const InstrDef *in = &instTab[sInstr];
+    word   b, i, n, o = 0, amp, m, tw, active;
+    sword  s, s2;
+    const sbyte *tA, *tB;
+    Voice  *v;
+    dword  ph, ph2, inc, inc2;
+    sdword x, y, c1, c2, gv;
+    word   L1 = hallTab[sHall][0], L2 = hallTab[sHall][1];
+    word   g = hallTab[sHall][2], wet = hallTab[sHall][3];
+
+    gv = ((sdword) sVol * in->gain) / 100;
+    for (b = 0; b < CHUNK / BLOCK; b++) {
+        memset(mix, 0, sizeof(mix));
+        /* Tremolo (alle Stimmen gemeinsam) */
+        tw = 0;
+        if (in->tdep) {
+            tremPh += in->tstep;
+            tw = (word) ((((sdword) sin256[tremPh >> 8] + 4096) * in->tdep) / 3200);
+        }
+        active = 0;
+        for (n = 0; n < NVOICE; n++) {
+            v = &voice[n];
+            if (!v->on) continue;
+            amp = VoiceControl(v, in);
+            if (!v->on) continue;
+            active++;
+            if (tw) amp = (amp * (256 - tw)) >> 8;
+            if (in->det) amp >>= 1;
+            if (!amp) continue;
+            tA = waveA[v->rng];
+            tB = waveB[v->rng];
+            m = v->mor >> 7;
+            ph = v->ph;
+            inc = v->inc;
+            if (m >= 252) tA = tB;
+            for (i = 0; i < BLOCK; i++) {
+                ph += inc;
+                s = tA[(byte) (ph >> 24)];
+                if (m && m < 252) s += (sword) ((((sword) tB[(byte) (ph >> 24)] - s) * (sword) m) >> 8);
+                mix[i] += (sdword) (s * (sword) amp);
+            }
+            v->ph = ph;
+            if (in->det) {
+                ph2 = v->ph2;
+                inc2 = v->inc2;
+                for (i = 0; i < BLOCK; i++) {
+                    ph2 += inc2;
+                    s2 = tA[(byte) (ph2 >> 24)];
+                    if (m && m < 252) s2 += (sword) ((((sword) tB[(byte) (ph2 >> 24)] - s2) * (sword) m) >> 8);
+                    mix[i] += (sdword) (s2 * (sword) amp);
+                }
+                v->ph2 = ph2;
+            }
+        }
+        if (!active && tailBlocks) tailBlocks--;
+
+        for (i = 0; i < BLOCK; i++, o++) {
+            x = ((mix[i] >> 6) * gv) >> 9;
+            if (sHall) {
+                c1 = comb1[hp1];
+                c2 = comb2[hp2];
+                y = x + ((((sdword) c1 + lp1) * (sdword) g) >> 9);
+                if (y > 4000) y = 4000;
+                if (y < -4000) y = -4000;
+                comb1[hp1] = (sword) y;
+                y = x + ((((sdword) c2 + lp2) * (sdword) g) >> 9);
+                if (y > 4000) y = 4000;
+                if (y < -4000) y = -4000;
+                comb2[hp2] = (sword) y;
+                lp1 = (sword) c1;
+                lp2 = (sword) c2;
+                if (++hp1 >= L1) hp1 = 0;
+                if (++hp2 >= L2) hp2 = 0;
+                x += (((sdword) c1 + c2) * (sdword) wet) >> 9;
+            }
+            if (x >= 0) {
+                y = (x >= 1024) ? 127 : clipTab[(word) x >> 1];
+            } else {
+                y = (x <= -1024) ? -127 : -(sdword) clipTab[(word) -x >> 1];
+            }
+            outBuf[o] = (byte) (128 + y);
+        }
+    }
+}
+
+static Boolean
+Running(void)
+{
+    word i;
+    for (i = 0; i < NVOICE; i++) if (voice[i].on) return TRUE;
+    return tailBlocks != 0;
+}
+
+static void
+ArmPump(word ticks)
+{
+    if (!timerPending) {
+        timerPending = TRUE;
+        hTimer = TimerStart(TIMER_EVENT_ONE_SHOT,
+                            ConstructOptr(GeodeGetProcessHandle(), 0),
+                            ticks, MSG_KP_PUMP, 0, &timerId);
+    }
+}
+
+static void
+StreamOn(void)
+{
+    if (hStream && !dacOn) {
+        if (SoundEnableSampleStream(hStream, SP_STANDARD, SAMPLE_RATE,
+                                    MANUFACTURER_ID_GEOWORKS, 0)
+            == SOUND_ERROR_NO_ERRORS) {
+            dacOn = TRUE;
+            t0 = TimerGetCount();
+            sent = 0;
+        }
+    }
+}
+
+static void
+StreamOff(void)
+{
+    if (dacOn) {
+        SoundDisableSampleStream(hStream);
+        dacOn = FALSE;
+    }
+}
+
+/* Abtastwerte nachschieben, bis wir LOOKAHEAD vor der Uhr sind */
+static void
+Pump(void)
+{
+    dword due;
+    SampleFormatDescription sfd;
+
+    if (!dacOn) return;
+    due = (TimerGetCount() - t0) * 735UL / 4;   /* 11025 / 60 je Tick */
+    if (sent + 2048 < due) sent = due;          /* Luecke: neu ansetzen */
+    sfd.SFD_manufact = MANUFACTURER_ID_GEOWORKS;
+    sfd.SFD_format = 0;                         /* 8-Bit-PCM */
+    sfd.SFD_rate = SAMPLE_RATE;
+    sfd.SFD_playFlags = DACPF_CATENATE;
+    while (Running() && sent < due + LOOKAHEAD) {
+        RenderChunk();
+        SoundPlayToSampleStream(hStream, (const word *) outBuf, CHUNK, &sfd);
+        sent += CHUNK;
+    }
+    if (Running()) {
+        idleTicks = 0;
+        ArmPump(1);
+    } else if (++idleTicks < 90) {
+        ArmPump(2);                             /* noch 3 s bereithalten */
+    } else {
+        StreamOff();
+    }
+}
+
+/* ---- ohne Soundkarte: FM-Synthesizer / PC-Lautsprecher ---- */
+
+static const InstrumentPatch fmPatch[NINSTR] = {
+    IP_ACOUSTIC_GRAND_PIANO, IP_ELECTRIC_PIANO_1, IP_HARPSICHORD,
+    IP_CHURCH_ORGAN, IP_DRAWBAR_ORGAN, IP_REED_ORGAN, IP_ACCORDION,
+    IP_CELESTA, IP_VIBRAPHONE, IP_MUSIC_BOX, IP_STRING_ENSEMBLE_1,
+    IP_ORCHESTRAL_HARP
+};
+
+static void
+FmStop(word i)
+{
+    if (fmNote[i] != NO_NOTE) {
+        SoundStopMusicNote(hFm[i]);
+        fmNote[i] = NO_NOTE;
+    }
+}
+
+static void
+FmOn(word note, word vel)
+{
+    word  i, k, hz;
+    dword inc;
+
+    if (!nFm) return;
+    k = NFM;
+    for (i = 0; i < nFm; i++) if (fmNote[i] == note) { k = i; break; }
+    if (k == NFM) for (i = 0; i < nFm; i++) if (fmNote[i] == NO_NOTE) { k = i; break; }
+    if (k == NFM) {
+        k = fmNext;
+        fmNext = (byte) ((fmNext + 1) % nFm);
+    }
+    FmStop(k);
+    inc = NoteInc(note);
+    hz = (word) (((inc >> 16) * 11025UL) >> 16);
+    if (hz < 20) hz = 20;
+    SoundReallocMusicNote(hFm[k], hz, 0x5000 + vel * 0x100, SSDTT_MSEC, 30000,
+                          fmPatch[sInstr], IT_STANDARD_TABLE);
+    SoundPlayMusicNote(hFm[k], SP_STANDARD, 125, 0);
+    fmNote[k] = (byte) note;
+    fmDown[k] = 1;
+}
+
+static void
+FmOff(word note)
+{
+    word i;
+    for (i = 0; i < nFm; i++) {
+        if (fmNote[i] == note && fmDown[i]) {
+            fmDown[i] = 0;
+            if (!pedal) FmStop(i);
+        }
+    }
+}
+
+static void
+FmPedal(void)
+{
+    word i;
+    if (pedal) return;
+    for (i = 0; i < nFm; i++) if (!fmDown[i]) FmStop(i);
+}
+
+static void
+FmAllOff(void)
+{
+    word i;
+    for (i = 0; i < nFm; i++) FmStop(i);
+}
+
+static Boolean
+UseFm(void)
+{
+    return sOut == OUT_SYNTH || !hStream;
+}
+
+static void
+NoteEvent(word note, word vel)
+{
+    if (UseFm()) {
+        if (vel) FmOn(note, vel);
+        else FmOff(note);
+        return;
+    }
+    if (vel) {
+        VcStart(note, vel);
+        if (!dacOn) StreamOn();
+        Pump();
+    } else {
+        VcStop(note);
+    }
+}
+
+static void
+SoundInit(void)
+{
+    word                  voices = 0, i;
+    SoundDriverCapability cap;
+    SupportedEnvelopeFormat fmt;
+
+    SetInstrument(sInstr);
+    hStream = NullHandle;
+    SoundSampleDriverInfo(&voices, &cap);
+    if (voices) {
+        if (SoundAllocSampleStream(&hStream) != SOUND_ERROR_NO_ERRORS) {
+            hStream = NullHandle;
+        }
+    }
+    voices = 0;
+    SoundSynthDriverInfo(&voices, &fmt, &cap);
+    if (voices > NFM) voices = NFM;
+    if (voices == 0) voices = 1;
+    nFm = 0;
+    for (i = 0; i < voices; i++) {
+        if (SoundAllocMusicNote(IP_ACOUSTIC_GRAND_PIANO, IT_STANDARD_TABLE, 440,
+                                DYNAMIC_FF, SSDTT_MSEC, 100, &hFm[i])
+            != SOUND_ERROR_NO_ERRORS) break;
+        fmNote[i] = NO_NOTE;
+        nFm++;
+    }
+}
+
+static void
+SoundExit(void)
+{
+    word i;
+
+    if (timerPending) {
+        TimerStop(hTimer, timerId);
+        timerPending = FALSE;
+    }
+    StreamOff();
+    if (hStream) {
+        SoundFreeSampleStream(hStream);
+        hStream = NullHandle;
+    }
+    FmAllOff();
+    for (i = 0; i < nFm; i++) SoundFreeMusicNote(hFm[i]);
+    nFm = 0;
+}
+
+#pragma code_seg()
+
+/***********************************************************************
+ *              MIDI-Dateien lesen und schreiben (Prozess-Thread)
+ ***********************************************************************/
+
+#pragma code_seg("MidiCode")
+
+static FileHandle mf;
+static byte    fbuf[512];
+static word    fpos, flen;
+static Boolean ferr;
+static dword   trkLeft;             /* Bytes, die im Abschnitt noch kommen */
+static word    nWritten;
+
+static byte
+RdByte(void)
+{
+    if (ferr) return 0;
+    if (fpos >= flen) {
+        flen = FileRead(mf, fbuf, sizeof(fbuf), TRUE);
+        fpos = 0;
+        if (flen == 0 || flen > sizeof(fbuf)) {
+            flen = 0;
+            ferr = TRUE;
+            return 0;
+        }
+    }
+    if (trkLeft) trkLeft--;
+    return fbuf[fpos++];
+}
+
+static dword
+RdBig(word n)
+{
+    dword v = 0;
+    while (n--) v = (v << 8) | RdByte();
+    return v;
+}
+
+static dword
+RdVlq(void)
+{
+    dword v = 0;
+    byte  c;
+    word  n = 0;
+    do {
+        c = RdByte();
+        v = (v << 7) | (c & 0x7f);
+    } while ((c & 0x80) && ++n < 4 && !ferr);
+    return v;
+}
+
+static void
+Skip(dword n)
+{
+    while (n-- && !ferr) RdByte();
+}
+
+static KEvent *
+SongLock(void)
+{
+    return (KEvent *) MemLock(hSong);
+}
+
+static void
+SongUnlock(void)
+{
+    MemUnlock(hSong);
+}
+
+/* Platz fuer ein weiteres Ereignis (Block ist nicht gesperrt) */
+static Boolean
+SongGrow(void)
+{
+    if (nEv < capEv) return TRUE;
+    if (capEv >= MAXEV) return FALSE;
+    capEv += EV_STEP;
+    if (capEv > MAXEV) capEv = MAXEV;
+    if (!hSong) {
+        hSong = MemAlloc(capEv * sizeof(KEvent), HF_SWAPABLE, HAF_ZERO_INIT);
+    } else {
+        MemReAlloc(hSong, capEv * sizeof(KEvent), 0);
+    }
+    if (!hSong) {
+        capEv = 0;
+        return FALSE;
+    }
+    return TRUE;
+}
+
+static void
+SongClear(void)
+{
+    if (hSong) MemFree(hSong);
+    hSong = NullHandle;
+    nEv = 0;
+    capEv = 0;
+}
+
+static Boolean
+SongAdd(dword t, byte st, byte d1, byte d2, byte d3)
+{
+    KEvent *e;
+    if (!SongGrow()) return FALSE;
+    e = SongLock() + nEv;
+    e->t = t;
+    e->st = st;
+    e->d1 = d1;
+    e->d2 = d2;
+    e->d3 = d3;
+    SongUnlock();
+    nEv++;
+    return TRUE;
+}
+
+/* t (Takt-Ticks) in Mikrosekunden, ohne Ueberlauf in 32 Bit */
+static dword
+TicksToUs(dword dt, dword tempo, word div)
+{
+    dword us = 0, part;
+    while (dt) {
+        part = dt > 30000UL ? 30000UL : dt;
+        us += part * (tempo / div) + (part * (tempo % div)) / div;
+        dt -= part;
+    }
+    return us;
+}
+
+#define MAXTRK 64
+static word runStart[MAXTRK + 1];
+
+/* Liest die Datei mf; Rueckgabe 0 = gut, sonst Text-Chunk der Meldung.
+ * *prog = erstes Programm (GM) oder 0xff */
+static optr
+ParseMidi(byte *prog, Boolean *truncated)
+{
+    char   id[4];
+    dword  len, tick, tempo, us, last, dt;
+    word   fmt, ntrk, div, trk, nRun = 0, i, k, best;
+    byte   st, run, d1, d2, type;
+    Boolean smpte = FALSE, full = FALSE;
+    KEvent *src, *dst, *e;
+    MemHandle hOut;
+    word   pos[MAXTRK];
+
+    *prog = 0xff;
+    *truncated = FALSE;
+    fpos = flen = 0;
+    ferr = FALSE;
+    trkLeft = 0;
+    for (i = 0; i < 4; i++) id[i] = (char) RdByte();
+    if (ferr || memcmp(id, "MThd", 4) != 0) return @StrErrFormat;
+    len = RdBig(4);
+    fmt = (word) RdBig(2);
+    ntrk = (word) RdBig(2);
+    div = (word) RdBig(2);
+    if (ferr || len < 6 || fmt > 2 || div == 0) return @StrErrFormat;
+    Skip(len - 6);
+    if (div & 0x8000) {
+        /* SMPTE: Ticks je Sekunde = Bilder * Unterteilung */
+        smpte = TRUE;
+        tempo = 1000000UL / ((dword) (256 - (div >> 8)) * (div & 0xff));
+        div = 1;
+    } else {
+        tempo = 500000UL;
+    }
+    if (ntrk > MAXTRK) ntrk = MAXTRK;
+    SongClear();
+
+    for (trk = 0; trk < ntrk && !ferr; ) {
+        for (i = 0; i < 4; i++) id[i] = (char) RdByte();
+        len = RdBig(4);
+        if (ferr) break;
+        if (memcmp(id, "MTrk", 4) != 0) {           /* fremder Abschnitt */
+            Skip(len);
+            continue;
+        }
+        trk++;
+        runStart[nRun++] = nEv;
+        trkLeft = len;
+        tick = 0;
+        run = 0;
+        while (trkLeft && !ferr) {
+            tick += RdVlq();
+            st = RdByte();
+            if (st < 0x80) {                         /* laufender Status */
+                if (!run) break;
+                d1 = st;
+                st = run;
+            } else if (st < 0xf0) {
+                run = st;
+                d1 = RdByte();
+            } else {
+                d1 = 0;
+            }
+            if (st < 0xf0) {
+                type = st & 0xf0;
+                d2 = (type == 0xc0 || type == 0xd0) ? 0 : RdByte();
+                if ((st & 0x0f) == 9) continue;      /* Schlagzeug */
+                if (full) continue;
+                if (type == 0x90 && d2) {
+                    full = !SongAdd(tick, EV_ON, d1, d2, 0);
+                } else if (type == 0x80 || type == 0x90) {
+                    full = !SongAdd(tick, EV_OFF, d1, 0, 0);
+                } else if (type == 0xb0 && d1 == 64) {
+                    full = !SongAdd(tick, EV_PEDAL, d2 >= 64, 0, 0);
+                } else if (type == 0xc0 && *prog == 0xff) {
+                    *prog = d1;
+                }
+            } else if (st == 0xff) {
+                type = RdByte();
+                len = RdVlq();
+                if (type == 0x51 && len == 3) {
+                    us = RdBig(3);
+                    if (!smpte && !full) {
+                        full = !SongAdd(tick, EV_TEMPO, (byte) (us >> 16),
+                                        (byte) (us >> 8), (byte) us);
+                    }
+                } else if (type == 0x2f) {
+                    Skip(trkLeft);
+                } else {
+                    Skip(len);
+                }
+            } else if (st == 0xf0 || st == 0xf7) {
+                Skip(RdVlq());
+            } else {
+                break;                               /* kaputt */
+            }
+        }
+        Skip(trkLeft);
+        trkLeft = 0;
+    }
+    runStart[nRun] = nEv;
+    *truncated = full;
+    if (!nRun) return @StrErrFormat;
+
+    /* Spuren nach der Zeit zusammenfuehren */
+    if (nRun > 1 && nEv) {
+        hOut = MemAlloc(nEv * sizeof(KEvent), HF_SWAPABLE, 0);
+        if (hOut) {
+            src = SongLock();
+            dst = (KEvent *) MemLock(hOut);
+            for (i = 0; i < nRun; i++) pos[i] = runStart[i];
+            for (k = 0; k < nEv; k++) {
+                best = 0xffff;
+                for (i = 0; i < nRun; i++) {
+                    if (pos[i] < runStart[i + 1] &&
+                        (best == 0xffff || src[pos[i]].t < src[pos[best]].t)) best = i;
+                }
+                dst[k] = src[pos[best]++];
+            }
+            MemUnlock(hOut);
+            SongUnlock();
+            MemFree(hSong);
+            hSong = hOut;
+            capEv = nEv;
+        }
+    }
+
+    /* Ticks -> ms, Tempo-Ereignisse herausnehmen */
+    if (nEv) {
+        e = SongLock();
+        us = 0;
+        last = 0;
+        k = 0;
+        for (i = 0; i < nEv; i++) {
+            dt = e[i].t - last;
+            last = e[i].t;
+            us += TicksToUs(dt, tempo, div);
+            if (e[i].st == EV_TEMPO) {
+                tempo = ((dword) e[i].d1 << 16) | ((word) e[i].d2 << 8) | e[i].d3;
+                if (!tempo) tempo = 500000UL;
+                continue;
+            }
+            e[k] = e[i];
+            e[k].t = us / 1000;
+            k++;
+        }
+        nEv = k;
+        SongUnlock();
+    }
+    for (i = 0; i < nEv; i++) {
+        e = SongLock() + i;
+        st = e->st;
+        SongUnlock();
+        if (st == EV_ON) return 0;
+    }
+    return @StrErrEmpty;
+}
+
+/* ---- Schreiben ---- */
+
+static void
+WrFlush(void)
+{
+    if (fpos && !ferr) {
+        if (FileWrite(mf, fbuf, fpos, TRUE) != fpos) ferr = TRUE;
+    }
+    fpos = 0;
+}
+
+static void
+WrByte(byte b)
+{
+    fbuf[fpos++] = b;
+    nWritten++;
+    if (fpos >= sizeof(fbuf)) WrFlush();
+}
+
+static void
+WrBig(dword v, word n)
+{
+    while (n--) WrByte((byte) (v >> (8 * n)));
+}
+
+static void
+WrVlq(dword v)
+{
+    byte b[4];
+    word n = 0;
+    b[n++] = (byte) (v & 0x7f);
+    while ((v >>= 7) != 0 && n < 4) b[n++] = (byte) (0x80 | (v & 0x7f));
+    while (n) WrByte(b[--n]);
+}
+
+/* GM-Programm je Instrument */
+static const byte gmProg[NINSTR] = { 0, 4, 6, 19, 16, 20, 21, 8, 11, 10, 48, 46 };
+
+/* Schreibt das Lied als MIDI-Datei (Format 0, 480 Ticks je Viertel,
+ * 120 Schlaege je Minute: 1 ms = 0,96 Ticks) */
+static Boolean
+WriteMidi(void)
+{
+    KEvent *e;
+    dword  tick, last = 0, lenPos;
+    word   i, trkStart;
+
+    fpos = 0;
+    ferr = FALSE;
+    nWritten = 0;
+    WrBig(0x4d546864UL, 4);                     /* MThd */
+    WrBig(6, 4);
+    WrBig(0, 2);
+    WrBig(1, 2);
+    WrBig(480, 2);
+    WrBig(0x4d54726bUL, 4);                     /* MTrk */
+    lenPos = nWritten;
+    WrBig(0, 4);                                /* Laenge kommt spaeter */
+    trkStart = nWritten;
+    WrVlq(0); WrByte(0xff); WrByte(0x51); WrByte(3);
+    WrBig(500000UL, 3);                         /* 120 Schlaege je Minute */
+    WrVlq(0); WrByte(0xff); WrByte(0x58); WrByte(4);
+    WrByte(4); WrByte(2); WrByte(24); WrByte(8); /* 4/4 */
+    WrVlq(0); WrByte(0xc0); WrByte(gmProg[sInstr]);
+    e = SongLock();
+    for (i = 0; i < nEv; i++) {
+        tick = (e[i].t * 24) / 25;
+        WrVlq(tick - last);
+        last = tick;
+        switch (e[i].st) {
+        case EV_ON:    WrByte(0x90); WrByte(e[i].d1); WrByte(e[i].d2); break;
+        case EV_OFF:   WrByte(0x80); WrByte(e[i].d1); WrByte(64); break;
+        default:       WrByte(0xb0); WrByte(64); WrByte(e[i].d1 ? 127 : 0); break;
+        }
+    }
+    SongUnlock();
+    WrVlq(480); WrByte(0xff); WrByte(0x2f); WrByte(0);
+    WrFlush();
+    if (ferr) return FALSE;
+    /* Spurlaenge nachtragen (hoechstens 7000 Ereignisse: unter 64 KB) */
+    FilePos(mf, lenPos, FILE_POS_START);
+    i = nWritten - trkStart;
+    fbuf[0] = 0;
+    fbuf[1] = 0;
+    fbuf[2] = (byte) (i >> 8);
+    fbuf[3] = (byte) i;
+    if (FileWrite(mf, fbuf, 4, TRUE) != 4) return FALSE;
+    return TRUE;
+}
+
+static void
+KMessage(optr text, word type)
+{
+    UserStandardDialog(0, 0, 0, 0, STR(text),
+                       (type << CDBF_DIALOG_TYPE_OFFSET) |
+                       (GIT_NOTIFICATION << CDBF_INTERACTION_TYPE_OFFSET));
+}
+
+static char    fsPath[PATH_BUFFER_SIZE];
+static char    fsName[FILE_LONGNAME_BUFFER_SIZE + 2];
+
+static void
+OpenSelected(void)
+{
+    dword   flags;
+    DiskHandle disk;
+    optr    err;
+    byte    prog;
+    Boolean trunc;
+
+    flags = @call KOpenSel::MSG_GEN_FILE_SELECTOR_GET_SELECTION(fsName);
+    if (GFS_GET_ENTRY_TYPE((word) flags) != GFSET_FILE) return;
+    @call KContent::MSG_KL_STOP();
+    @call KOpenSel::MSG_GEN_PATH_GET(fsPath, sizeof(fsPath));
+    disk = @call KOpenSel::MSG_GEN_PATH_GET_DISK_HANDLE();
+    FilePushDir();
+    FileSetCurrentPath(disk, fsPath);
+    mf = FileOpen(fsName, FILE_ACCESS_R | FILE_DENY_W);
+    FilePopDir();
+    if (!mf) {
+        KMessage(@StrErrOpen, CDT_ERROR);
+        return;
+    }
+    err = ParseMidi(&prog, &trunc);
+    FileClose(mf, TRUE);
+    if (err) {
+        SongClear();
+        songName[0] = 0;
+        KMessage(err, CDT_ERROR);
+        @send KContent::MSG_KL_SONG_LOADED(0xffff);
+        return;
+    }
+    strncpy(songName, fsName, sizeof(songName) - 1);
+    songName[sizeof(songName) - 1] = 0;
+    if (trunc) KMessage(@StrTooLong, CDT_WARNING);
+    @send KContent::MSG_KL_SONG_LOADED(prog == 0xff ? 0xfffe : gmMap[prog & 0x7f]);
+}
+
+#pragma code_seg()
+
+/***********************************************************************
+ *              Prozess: Start, Ende, Einstellungen
+ ***********************************************************************/
+
+static word
+ReadInt(const char *key, word def, word max)
+{
+    word w;
+    if (InitFileReadInteger(INI_CAT, key, &w) || w > max) return def;
+    return w;
+}
+
+static void
+ReadSettings(void)
+{
+    sInstr = (byte) ReadInt("Klang", 0, NINSTR - 1);
+    sHall = (byte) ReadInt("Hall", 1, 3);
+    sVol = (byte) ReadInt("Lautstaerke", 75, 100);
+    if (sVol != 30 && sVol != 50 && sVol != 75 && sVol != 100) sVol = 75;
+    sVelo = (byte) ReadInt("Anschlag", 1, 2);
+    sOut = (byte) ReadInt("Ausgabe", OUT_DIGITAL, OUT_SYNTH);
+    sRange = (byte) ReadInt("Tastatur", RG_4, RG_88);
+    sShow = (byte) ReadInt("Anzeige", SHOW_STAFF | SHOW_NAMES, 3);
+    sLight = (byte) ReadInt("Leuchtfarbe", LIGHT_SRC, LIGHT_RAIN);
+    sKbBase = (byte) ReadInt("Spiellage", 48, 84);
+    if (sKbBase < 24 || sKbBase % 12) sKbBase = 48;
+    sTempo = ReadInt("Tempo", 100, 200);
+    if (sTempo < 25) sTempo = 100;
+}
+
+static void
+WriteSettings(void)
+{
+    InitFileWriteInteger(INI_CAT, "Klang", sInstr);
+    InitFileWriteInteger(INI_CAT, "Hall", sHall);
+    InitFileWriteInteger(INI_CAT, "Lautstaerke", sVol);
+    InitFileWriteInteger(INI_CAT, "Anschlag", sVelo);
+    InitFileWriteInteger(INI_CAT, "Ausgabe", sOut);
+    InitFileWriteInteger(INI_CAT, "Tastatur", sRange);
+    InitFileWriteInteger(INI_CAT, "Anzeige", sShow);
+    InitFileWriteInteger(INI_CAT, "Leuchtfarbe", sLight);
+    InitFileWriteInteger(INI_CAT, "Spiellage", sKbBase);
+    InitFileWriteInteger(INI_CAT, "Tempo", sTempo);
+    InitFileWriteInteger(INI_CAT, "Farben", sRgb);
+    InitFileCommit();
+}
+
+@method KProcessClass, MSG_GEN_PROCESS_OPEN_APPLICATION
+{
+    DisplayScheme ds;
+    byte          dc;
+    word          w;
+    Boolean       colKnown;
+
+    MemLock(OptrToHandle(@StrBrand));       /* Texte fuer die ganze Laufzeit */
+    ReadSettings();
+    colKnown = !InitFileReadInteger(INI_CAT, "Farben", &w);
+    if (colKnown) sRgb = (w != 0);
+    SoundInit();
+    if (!hStream) sOut = OUT_SYNTH;
+
+    @callsuper();
+
+    /* Bei 16 Farben (oder weniger) gleich "16 Farben" waehlen */
+    if (!colKnown) {
+        @call KApp::MSG_GEN_APPLICATION_GET_DISPLAY_SCHEME(&ds);
+        dc = (ds.DS_displayType & DT_DISP_CLASS) >> DT_DISP_CLASS_OFFSET;
+        if (dc != DC_COLOR_8 && dc != DC_GRAY_8 && dc != DC_CF_RGB) sRgb = 0;
+    }
+    @call KColorList::MSG_GEN_ITEM_GROUP_SET_SINGLE_SELECTION(sRgb ? COL_RGB : COL_16, FALSE);
+    @call KInstrList::MSG_GEN_ITEM_GROUP_SET_SINGLE_SELECTION(sInstr, FALSE);
+    @call KHallList::MSG_GEN_ITEM_GROUP_SET_SINGLE_SELECTION(sHall, FALSE);
+    @call KVolList::MSG_GEN_ITEM_GROUP_SET_SINGLE_SELECTION(sVol, FALSE);
+    @call KVeloList::MSG_GEN_ITEM_GROUP_SET_SINGLE_SELECTION(sVelo, FALSE);
+    @call KOutList::MSG_GEN_ITEM_GROUP_SET_SINGLE_SELECTION(sOut, FALSE);
+    @call KRangeList::MSG_GEN_ITEM_GROUP_SET_SINGLE_SELECTION(sRange, FALSE);
+    @call KLightList::MSG_GEN_ITEM_GROUP_SET_SINGLE_SELECTION(sLight, FALSE);
+    @call KShowGroup::MSG_GEN_BOOLEAN_GROUP_SET_GROUP_STATE(sShow, 0);
+    @call KTempoValue::MSG_GEN_VALUE_SET_INTEGER_VALUE(sTempo, FALSE);
+    if (!hStream) {
+        /* keine Soundkarte mit Sample-Wiedergabe */
+        @call KOutDigital::MSG_GEN_SET_NOT_ENABLED(VUM_DELAYED_VIA_UI_QUEUE);
+    }
+    @send KContent::MSG_VIS_INVALIDATE();
+}
+
+@method KProcessClass, MSG_GEN_PROCESS_CLOSE_APPLICATION
+{
+    @call KContent::MSG_KL_STOP();
+    SoundExit();
+    WriteSettings();
+    SongClear();
+    MemUnlock(OptrToHandle(@StrBrand));
+    return @callsuper();
+}
+
+@method KProcessClass, MSG_KP_NOTE
+{
+    NoteEvent(note, vel);
+}
+
+@method KProcessClass, MSG_KP_PEDAL
+{
+    PedalSet(on != 0);
+    FmPedal();
+}
+
+@method KProcessClass, MSG_KP_ALL_OFF
+{
+    word i;
+    pedal = FALSE;
+    for (i = 0; i < NVOICE; i++) {
+        if (voice[i].on) {
+            voice[i].down = 0;
+            voice[i].st = 3;
+        }
+    }
+    FmAllOff();
+}
+
+@method KProcessClass, MSG_KP_PUMP
+{
+    timerPending = FALSE;
+    Pump();
+}
+
+@method KProcessClass, MSG_KP_SET_INSTR
+{
+    FmAllOff();
+    SetInstrument(instr);
+}
+
+@method KProcessClass, MSG_KP_SET_OUTPUT
+{
+    SilenceAll();
+    FmAllOff();
+    sOut = (byte) selection;
+}
+
+@method KProcessClass, MSG_KP_SET_HALL
+{
+    sHall = (byte) selection;
+    memset(comb1, 0, sizeof(comb1));
+    memset(comb2, 0, sizeof(comb2));
+    hp1 = hp2 = 0;
+    lp1 = lp2 = 0;
+}
+
+@method KProcessClass, MSG_KP_SET_VOLUME
+{
+    sVol = (byte) selection;
+}
+
+@method KProcessClass, MSG_KP_OPEN_MIDI
+{
+    OpenSelected();
+}
+
+/* Doppelklick auf eine Datei im Auswahlfenster */
+@method KProcessClass, MSG_KP_OPEN_SELECTED
+{
+    if ((entryFlags & GFSEF_OPEN) && !(entryFlags & (GFSEF_ERROR | GFSEF_NO_ENTRIES)) &&
+        GFS_GET_ENTRY_TYPE(entryFlags) == GFSET_FILE) {
+        @call KOpenDialog::MSG_GEN_GUP_INTERACTION_COMMAND(IC_DISMISS);
+        OpenSelected();
+    }
+}
+
+@method KProcessClass, MSG_KP_SAVE_MIDI
+{
+    DiskHandle disk;
+    word       n;
+    Boolean    ok, dot = FALSE;
+
+    @call KContent::MSG_KL_STOP();
+    if (!nEv || !hSong) {
+        KMessage(@StrNothing, CDT_NOTIFICATION);
+        return;
+    }
+    n = @call KSaveName::MSG_VIS_TEXT_GET_ALL_PTR(fsName);
+    if (!n) return;
+    fsName[12] = 0;
+    for (n = 0; fsName[n]; n++) if (fsName[n] == '.') dot = TRUE;
+    if (!dot && n <= 8) strcat(fsName, ".MID");
+    @call KSaveSel::MSG_GEN_PATH_GET(fsPath, sizeof(fsPath));
+    disk = @call KSaveSel::MSG_GEN_PATH_GET_DISK_HANDLE();
+    FilePushDir();
+    FileSetCurrentPath(disk, fsPath);
+    FileGetAttributes(fsName);
+    if (ThreadGetError() != ERROR_FILE_NOT_FOUND) {
+        if (UserStandardDialog(0, 0, 0, fsName, STR(@StrExists),
+                                   (CDT_QUESTION << CDBF_DIALOG_TYPE_OFFSET) |
+                                   (GIT_AFFIRMATION << CDBF_INTERACTION_TYPE_OFFSET))
+            != IC_YES) {
+            FilePopDir();
+            return;
+        }
+    }
+    mf = FileCreate(fsName, FILE_CREATE_TRUNCATE | FCF_NATIVE |
+                    FILE_ACCESS_W | FILE_DENY_RW, 0);
+    ok = FALSE;
+    if (mf) {
+        ok = WriteMidi();
+        FileClose(mf, TRUE);
+    }
+    FilePopDir();
+    if (!ok) KMessage(@StrErrSave, CDT_ERROR);
+    else @call KSaveSel::MSG_GEN_FILE_SELECTOR_RESCAN();
+}
+
+/***********************************************************************
+ *              Zustand der Oberflaeche (UI-Thread)
+ ***********************************************************************/
+
+static GStateHandle curGs;
+static sword   orgX, orgY;
+static sword   W = 616, H = 300;    /* Groesse der Spielflaeche */
+static sword   lidH, stY0, stY1, sp, yTre, yBas, sx0, sx1;
+static sword   feltY, kY0, kY1, kX0, kW, bW, bH;
+static byte    lo = 36, hi = 84;    /* sichtbarer Tastaturumfang */
+static word    nWhite = 29;
+static byte    keyState[128];       /* SRC_... je Taste */
+static byte    dirty[16];
+static Boolean staffDirty;
+static byte    mouseNote = NO_NOTE;
+static Boolean mouseDown;
+static byte    pedKey, pedBox, pedSong, pedSent;
+static TimerHandle seqTimer;
+static word    seqTimerId;
+static dword   playT0, playBase, recT0, lastSongT;
+static Boolean recStarted;
+static word    playPos;
+static word    shownSec = 0xffff;
+
+static const byte pcWhite[12] = { 0, 0, 1, 1, 2, 3, 3, 4, 4, 5, 5, 6 };
+static const byte pcBlack[12] = { 0, 1, 0, 1, 0, 0, 1, 0, 1, 0, 1, 0 };
+static const byte veloTab[3] = { 55, 85, 115 };
+
+/***********************************************************************
+ *              Zeichnen
+ ***********************************************************************/
+
+#pragma code_seg("DrawCode")
+
+/* logische Farben */
+#define CL_LID      0
+#define CL_GOLD     1
+#define CL_LIDTXT   2
+#define CL_PAPER    3
+#define CL_STAFF    4
+#define CL_INK      5
+#define CL_FELT     6
+#define CL_FELTHI   7
+#define CL_WKEY     8
+#define CL_WSHADE   9
+#define CL_KEYLINE  10
+#define CL_BKEY     11
+#define CL_BTOP     12
+#define CL_LIVE     13
+#define CL_LIVED    14
+#define CL_SONG     15
+#define CL_SONGD    16
+#define CL_REC      17
+#define CL_LABEL    18
+#define CL_CHORD    19
+#define CL_PLAY     20
+#define CL_BG       21
+#define CL_RAIN     22          /* + Tonklasse 0..11 */
+
+/* Index (16 Farben), R, G, B */
+static const byte colTab[34][4] = {
+    {  0, 0x1E, 0x1A, 0x18 },   /* Deckel (schwarzer Lack) */
+    { 14, 0xE2, 0xBE, 0x62 },   /* Gold */
+    {  7, 0xBC, 0xB6, 0xAC },   /* Text auf dem Deckel */
+    { 15, 0xFB, 0xF7, 0xEA },   /* Notenpapier */
+    {  8, 0x56, 0x52, 0x4C },   /* Notenlinien */
+    {  0, 0x14, 0x14, 0x18 },   /* Tinte */
+    {  4, 0x86, 0x18, 0x1C },   /* Filz */
+    { 12, 0xD8, 0x52, 0x52 },   /* Filz: Bereich der Computertastatur */
+    { 15, 0xFA, 0xF8, 0xF2 },   /* weisse Taste */
+    {  7, 0xD4, 0xD0, 0xC4 },   /* Tastenvorderkante */
+    {  8, 0x8C, 0x88, 0x80 },   /* Tastenfuge */
+    {  0, 0x16, 0x16, 0x18 },   /* schwarze Taste */
+    {  8, 0x4A, 0x4A, 0x50 },   /* schwarze Taste vorn */
+    { 11, 0x72, 0xCA, 0xFF },   /* leuchtet: gespielt */
+    {  9, 0x26, 0x7E, 0xE8 },   /* ... dunkel */
+    { 10, 0x90, 0xE6, 0x7A },   /* leuchtet: Wiedergabe */
+    {  2, 0x2E, 0x9E, 0x3E },   /* ... dunkel */
+    { 12, 0xEA, 0x34, 0x34 },   /* Aufnahme */
+    {  8, 0x8E, 0x88, 0x7E },   /* Tastenbeschriftung */
+    {  1, 0x1E, 0x2E, 0x6E },   /* Akkordname */
+    { 10, 0x62, 0xDA, 0x62 },   /* Wiedergabe-Zeichen */
+    {  0, 0x0C, 0x0C, 0x0C },   /* Hintergrund */
+    /* Regenbogen c .. h */
+    { 12, 0xEC, 0x44, 0x44 }, {  6, 0xF2, 0x80, 0x34 }, { 14, 0xF2, 0xCA, 0x34 },
+    { 10, 0xBA, 0xE2, 0x44 }, { 10, 0x62, 0xD2, 0x54 }, {  2, 0x3E, 0xBA, 0x92 },
+    {  3, 0x40, 0xC2, 0xCA }, { 11, 0x52, 0xAA, 0xF2 }, {  9, 0x64, 0x7A, 0xF2 },
+    {  5, 0x9A, 0x62, 0xEA }, { 13, 0xD8, 0x5A, 0xCC }, { 12, 0xF0, 0x62, 0x92 },
+};
+
+static void
+GArea(byte c)
+{
+    if (sRgb) GrSetAreaColor(curGs, CF_RGB, colTab[c][1], colTab[c][2], colTab[c][3]);
+    else GrSetAreaColor(curGs, CF_INDEX, colTab[c][0], 0, 0);
+}
+
+static void
+GText(byte c)
+{
+    if (sRgb) GrSetTextColor(curGs, CF_RGB, colTab[c][1], colTab[c][2], colTab[c][3]);
+    else GrSetTextColor(curGs, CF_INDEX, colTab[c][0], 0, 0);
+}
+
+static void
+GLine(byte c)
+{
+    if (sRgb) GrSetLineColor(curGs, CF_RGB, colTab[c][1], colTab[c][2], colTab[c][3]);
+    else GrSetLineColor(curGs, CF_INDEX, colTab[c][0], 0, 0);
+}
+
+static void
+Font(word size, Boolean bold)
+{
+    if (size < 6) size = 6;
+    GrSetFont(curGs, FID_DTC_URW_SANS, MakeWWFixed(size));
+    if (bold) GrSetTextStyle(curGs, TS_BOLD, TS_ITALIC);
+    else GrSetTextStyle(curGs, 0, TS_BOLD | TS_ITALIC);
+}
+
+/* n-tes Feld aus "a|b|c" */
+static const char *
+Field(const char *s, word n, word *len)
+{
+    while (n && *s) {
+        if (*s++ == '|') n--;
+    }
+    *len = 0;
+    while (s[*len] && s[*len] != '|') (*len)++;
+    return s;
+}
+
+/* Feld an buf anhaengen; liefert das neue Ende */
+static char *
+PutField(char *buf, optr o, word n)
+{
+    word        len;
+    const char *p = Field(STR(o), n, &len);
+    memcpy(buf, p, len);
+    buf[len] = 0;
+    return buf + len;
+}
+
+static char *
+PutNum(char *p, word v, word digits)
+{
+    char  t[6];
+    word  n = 0;
+    do {
+        t[n++] = (char) ('0' + v % 10);
+        v /= 10;
+    } while ((v || n < digits) && n < 5);
+    while (n) *p++ = t[--n];
+    *p = 0;
+    return p;
+}
+
+static void
+TextCentered(sword cx, sword y, const char *s, word len)
+{
+    word w = GrTextWidth(curGs, s, len);
+    GrDrawText(curGs, cx - (sword) (w / 2), y, s, len);
+}
+
+/* Name einer Taste: c' (eingestrichen) ... nach Helmholtz */
+static char *
+NoteName(char *buf, byte n)
+{
+    sword o = (sword) (n / 12) - 1;
+    char *p = PutField(buf, @StrNotes, n % 12);
+
+    if (o >= 3) {
+        while (o-- > 3) *p++ = '\'';
+    } else {
+        if (buf[0] >= 'a' && buf[0] <= 'z') buf[0] -= 'a' - 'A';
+        if (o == 1) *p++ = '1';
+        if (o <= 0) *p++ = '2';
+    }
+    *p = 0;
+    return p;
+}
+
+/* ---- Tastatur ---- */
+
+static word
+WhiteNum(byte n)
+{
+    return (word) (n / 12) * 7 + pcWhite[n % 12];
+}
+
+static sword
+WhiteX(word i)
+{
+    return kX0 + (sword) (((sdword) i * kW) / (sword) nWhite);
+}
+
+static Boolean
+IsBlack(byte n)
+{
+    return pcBlack[n % 12] != 0;
+}
+
+/* Leuchtfarbe einer Taste (dark = schwarze Taste) */
+static byte
+LitColor(byte n, Boolean dark)
+{
+    if (sLight == LIGHT_RAIN) return CL_RAIN + n % 12;
+    if (keyState[n] & (SRC_MOUSE | SRC_KBD)) return dark ? CL_LIVED : CL_LIVE;
+    return dark ? CL_SONGD : CL_SONG;
+}
+
+static void
+PaintBlack(byte n)
+{
+    sword cx, x0, x1, fh;
+    Boolean lit = keyState[n] != 0;
+
+    if (n <= lo || n >= hi) return;
+    cx = WhiteX(WhiteNum(n - 1) - WhiteNum(lo) + 1);
+    x0 = cx - bW / 2;
+    x1 = x0 + bW;
+    fh = bH / 9 + 1;
+    GArea(lit ? LitColor(n, TRUE) : CL_BKEY);
+    GrFillRect(curGs, x0, kY0, x1, kY0 + bH);
+    /* Vorderkante etwas heller */
+    GArea(lit ? LitColor(n, FALSE) : CL_BTOP);
+    GrFillRect(curGs, x0 + 1, kY0 + bH - fh, x1 - 1, kY0 + bH - 1);
+}
+
+static void
+PaintWhite(byte n)
+{
+    sword i = (sword) (WhiteNum(n) - WhiteNum(lo));
+    sword x0 = WhiteX(i), x1 = WhiteX(i + 1), fh;
+    Boolean lit = keyState[n] != 0;
+    char  buf[12];
+    word  fs;
+
+    fh = (kY1 - kY0) / 16 + 2;
+    GArea(lit ? LitColor(n, FALSE) : CL_WKEY);
+    GrFillRect(curGs, x0, kY0, x1, kY1 - fh);
+    GArea(lit ? LitColor(n, TRUE) : CL_WSHADE);
+    GrFillRect(curGs, x0, kY1 - fh, x1, kY1);
+    GLine(CL_KEYLINE);
+    GrDrawLine(curGs, x0, kY0, x0, kY1 - 1);
+    /* c-Tasten beschriften */
+    if (n % 12 == 0 && x1 - x0 >= 13) {
+        fs = (word) ((x1 - x0) / 2);
+        if (fs > 13) fs = 13;
+        if (fs < 7) fs = 7;
+        Font(fs, FALSE);
+        GText(lit ? CL_INK : CL_LABEL);
+        NoteName(buf, n);
+        TextCentered((x0 + x1) / 2, kY1 - fh - (sword) fs - 4, buf, strlen(buf));
+    }
+}
+
+static void
+PaintKey(byte n)
+{
+    if (n < lo || n > hi) return;
+    if (IsBlack(n)) {
+        PaintBlack(n);
+        return;
+    }
+    PaintWhite(n);
+    if (n > lo && IsBlack(n - 1)) PaintBlack(n - 1);
+    if (n < hi && IsBlack(n + 1)) PaintBlack(n + 1);
+}
+
+static void
+PaintKeys(void)
+{
+    byte n;
+
+    for (n = lo; n <= hi; n++) if (!IsBlack(n)) PaintWhite(n);
+    GLine(CL_KEYLINE);
+    GrDrawLine(curGs, kX0 + kW, kY0, kX0 + kW, kY1 - 1);
+    for (n = lo + 1; n < hi; n++) if (IsBlack(n)) PaintBlack(n);
+}
+
+/* Filzstreifen ueber den Tasten; heller: Bereich der Computertastatur */
+static void
+PaintFelt(void)
+{
+    sword x0, x1;
+    byte  top = sKbBase + 29;
+
+    GArea(CL_FELT);
+    GrFillRect(curGs, 0, feltY, W, kY0);
+    if (top > hi) top = hi;
+    if (IsBlack(top)) top--;
+    if (sKbBase >= lo && sKbBase < top) {
+        x0 = WhiteX(WhiteNum(sKbBase) - WhiteNum(lo));
+        x1 = WhiteX(WhiteNum(top) - WhiteNum(lo) + 1);
+        GArea(CL_FELTHI);
+        GrFillRect(curGs, x0 + 1, feltY + (kY0 - feltY) / 3, x1 - 1, kY0 - (kY0 - feltY) / 3);
+    }
+}
+
+/* ---- Deckel mit Schriftzug, Klang und Anzeige ---- */
+
+static char *
+PutTime(char *p, dword ms)
+{
+    word s = (word) (ms / 1000);
+    p = PutNum(p, s / 60, 1);
+    *p++ = ':';
+    return PutNum(p, s % 60, 2);
+}
+
+static dword
+SongMs(dword now)
+{
+    return playBase + (((now - playT0) * 50UL / 3) * sTempo) / 100;
+}
+
+static void
+PaintLid(void)
+{
+    char   buf[48], *p;
+    word   len, fs, w;
+    sword  x, y;
+    Point  tri[3];
+    dword  now = TimerGetCount();
+
+    GArea(CL_LID);
+    GrFillRect(curGs, 0, 0, W, lidH);
+    GLine(CL_GOLD);
+    GrDrawLine(curGs, 0, lidH - 1, W, lidH - 1);
+
+    /* Schriftzug */
+    fs = (word) (lidH * 62 / 100);
+    GrSetFont(curGs, FID_DTC_URW_ROMAN, MakeWWFixed(fs));
+    GrSetTextStyle(curGs, TS_BOLD | TS_ITALIC, 0);
+    GText(CL_GOLD);
+    y = (lidH - (sword) fs) / 2 - 1;
+    GrDrawText(curGs, 10, y, STR(@StrBrand), 0);
+
+    /* Klang in der Mitte */
+    fs = (word) (lidH * 46 / 100);
+    Font(fs, FALSE);
+    GText(CL_LIDTXT);
+    y = (lidH - (sword) fs) / 2 - 1;
+    p = PutField(buf, @StrInstr, sInstr);
+    TextCentered(W / 2, y, buf, (word) (p - buf));
+
+    /* rechts: Aufnahme / Wiedergabe / Liedname */
+    x = W - 10;
+    buf[0] = 0;
+    p = buf;
+    if (songMode == MODE_REC) {
+        p = PutField(buf, @StrStatus, 0);
+        *p++ = ' ';
+        p = PutTime(p, recStarted ? (now - recT0) * 50UL / 3 : 0);
+    } else if (songMode == MODE_PLAY) {
+        p = PutTime(buf, SongMs(now));
+        *p++ = ' ';
+        *p++ = '/';
+        *p++ = ' ';
+        p = PutTime(p, lastSongT);
+    } else if (songName[0] && nEv) {
+        strcpy(buf, songName);
+        p = buf + strlen(buf);
+    }
+    len = (word) (p - buf);
+    if (len) {
+        w = GrTextWidth(curGs, buf, len);
+        x -= (sword) w;
+        GText(songMode == MODE_REC ? CL_REC : CL_LIDTXT);
+        GrDrawText(curGs, x, y, buf, len);
+        x -= (sword) fs;
+        if (songMode == MODE_REC) {
+            GArea(CL_REC);
+            GrFillEllipse(curGs, x - (sword) fs / 2, lidH / 2 - (sword) fs / 3,
+                          x + (sword) fs / 6, lidH / 2 + (sword) fs / 3);
+        } else if (songMode == MODE_PLAY) {
+            GArea(CL_PLAY);
+            tri[0].P_x = x - (sword) fs / 2;  tri[0].P_y = lidH / 2 - (sword) fs / 3;
+            tri[1].P_x = x + (sword) fs / 6;  tri[1].P_y = lidH / 2;
+            tri[2].P_x = x - (sword) fs / 2;  tri[2].P_y = lidH / 2 + (sword) fs / 3;
+            GrFillPolygon(curGs, ODD_EVEN, tri, 3);
+        }
+        x -= (sword) fs;
+    }
+    /* Pedal */
+    if (pedSent) {
+        p = PutField(buf, @StrStatus, 1);
+        len = (word) (p - buf);
+        w = GrTextWidth(curGs, buf, len);
+        GText(CL_GOLD);
+        GrDrawText(curGs, x - (sword) w, y, buf, len);
+    }
+}
+
+/* ---- Notenzeile ---- */
+
+static Point clefPts[130];
+
+static void
+DrawClef(const sbyte (*pts)[2], word n, sword x, sword y)
+{
+    word i;
+    if (n > 130) n = 130;
+    for (i = 0; i < n; i++) {
+        clefPts[i].P_x = x + (sword) ((pts[i][0] * sp) / 16);
+        clefPts[i].P_y = y + (sword) ((pts[i][1] * sp) / 16);
+    }
+    GArea(CL_INK);
+    GrFillPolygon(curGs, ODD_EVEN, clefPts, n);
+}
+
+/* Hoehe einer Notenstufe (0 = c', 2 = e' ...): ab c' im Violinsystem
+ * (yTre = unterste Linie), darunter im Basssystem (yBas = oberste Linie) */
+static sword
+StepY(sword step)
+{
+    if (step >= 0) return yTre - ((step - 2) * sp) / 2;
+    return yBas - ((step + 2) * sp) / 2;
+}
+
+static void
+Ledger(sword x, sword y, sword rx)
+{
+    GLine(CL_INK);
+    GrDrawLine(curGs, x - rx - sp / 3, y, x + rx + sp / 3, y);
+}
+
+static void
+Sharp(sword x, sword y)
+{
+    sword h = sp / 2, lw = sp / 4;
+    if (lw < 1) lw = 1;
+    GLine(CL_INK);
+    GrDrawLine(curGs, x - sp / 5, y - sp, x - sp / 5, y + sp);
+    GrDrawLine(curGs, x + sp / 5, y - sp - sp / 6, x + sp / 5, y + sp - sp / 6);
+    GrSetLineWidth(curGs, MakeWWFixed(lw));
+    GrDrawLine(curGs, x - h, y - sp / 4, x + h, y - sp / 2);
+    GrDrawLine(curGs, x - h, y + sp / 2, x + h, y + sp / 4);
+    GrSetLineWidth(curGs, MakeWWFixed(1));
+}
+
+static const word chordMask[13] = {
+    0x091, 0x089, 0x049, 0x111, 0x491, 0x891, 0x489, 0x0a1, 0x085,
+    0x249, 0x291, 0x289, 0x449
+};
+static const byte chordMinor[13] = { 0, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
+
+/* Akkord- oder Intervallname der klingenden Toene */
+static Boolean
+ChordName(char *buf, const byte *nl, word cnt)
+{
+    word  m = 0, i, r, k, rm, npc = 0, bass, d;
+    char *p;
+
+    buf[0] = 0;
+    if (!cnt) return FALSE;
+    for (i = 0; i < cnt; i++) m |= 1 << (nl[i] % 12);
+    for (i = 0; i < 12; i++) if (m & (1 << i)) npc++;
+    bass = nl[0] % 12;
+    if (cnt == 1) {
+        NoteName(buf, nl[0]);
+        return TRUE;
+    }
+    if (npc <= 2) {
+        if (cnt == 2) {
+            d = nl[1] - nl[0];
+        } else {
+            d = 0;
+            for (i = 1; i < cnt; i++) if (nl[i] % 12 != bass) { d = (nl[i] - nl[0]) % 12; break; }
+        }
+        k = (d == 12) ? 12 : d % 12;
+        if (npc == 1 && d != 12) k = 12;
+        p = PutField(buf, @StrIntervals, k);
+        if (cnt == 2 && d > 12) {
+            *p++ = ' ';
+            p = PutField(p, @StrStatus, 3);
+        }
+        return TRUE;
+    }
+    /* Grundton suchen: erst der Basston, dann die anderen */
+    for (k = 0; k < 12; k++) {
+        r = (bass + k) % 12;
+        if (!(m & (1 << r))) continue;
+        rm = ((m >> r) | (m << (12 - r))) & 0xfff;
+        for (i = 0; i < 13; i++) {
+            if (rm == chordMask[i]) {
+                p = PutField(buf, chordMinor[i] ? @StrRootMin : @StrRootMaj, r);
+                p = PutField(p, @StrChords, i);
+                if (r != bass) {
+                    *p++ = '/';
+                    PutField(p, @StrRootMaj, bass);
+                }
+                return TRUE;
+            }
+        }
+    }
+    return FALSE;
+}
+
+static void
+PaintStaff(void)
+{
+    byte   nl[24], st[24], disp[24], acc[24];
+    sbyte  sh[24];
+    sword  step[24];
+    word   cnt = 0, i, j, c, fsBig, fsSmall;
+    sword  xc, x, y, rx, ry, k, tx;
+    char   buf[64], *p;
+    Boolean any;
+
+    if (stY1 <= stY0) return;
+    GArea(CL_PAPER);
+    GrFillRect(curGs, 0, stY0, W, stY1);
+    GLine(CL_STAFF);
+    for (k = 0; k < 5; k++) {
+        GrDrawLine(curGs, sx0, yTre - k * sp, sx1, yTre - k * sp);
+        GrDrawLine(curGs, sx0, yBas + k * sp, sx1, yBas + k * sp);
+    }
+    /* Akkoladenstrich links, Schlussstriche */
+    GrDrawLine(curGs, sx0, yTre - 4 * sp, sx0, yBas + 4 * sp);
+    GrDrawLine(curGs, sx1, yTre - 4 * sp, sx1, yTre);
+    GrDrawLine(curGs, sx1, yBas, sx1, yBas + 4 * sp);
+    DrawClef(clefG, NCLEFG, sx0 + sp / 2, yTre);
+    DrawClef(clefF, NCLEFF, sx0 + sp / 2, yBas + 4 * sp);
+
+    /* klingende Toene von tief nach hoch */
+    for (i = 0; i < 128 && cnt < 24; i++) {
+        if (!keyState[i]) continue;
+        nl[cnt] = (byte) i;
+        step[cnt] = ((sword) (i / 12) - 5) * 7 + pcWhite[i % 12];
+        sh[cnt] = 0;
+        while (step[cnt] > 17) { step[cnt] -= 7; sh[cnt]++; }
+        while (step[cnt] < -17) { step[cnt] += 7; sh[cnt]--; }
+        st[cnt] = pcBlack[i % 12];
+        cnt++;
+    }
+    rx = sp * 13 / 20;
+    ry = sp / 2;
+    if (rx < 2) rx = 2;
+    if (ry < 2) ry = 2;
+    xc = sx0 + (sx1 - sx0) * 55 / 100;
+    for (i = 0; i < cnt; i++) {
+        /* Sekunden: Notenkopf daneben (nur im selben System) */
+        disp[i] = (i > 0 && !disp[i - 1] && step[i] - step[i - 1] <= 1 &&
+                   (step[i] >= 0) == (step[i - 1] >= 0));
+        /* Kreuze staffeln */
+        acc[i] = 0;
+        if (st[i]) {
+            for (c = 0; c < 4; c++) {
+                any = FALSE;
+                for (j = 0; j < i; j++) {
+                    if (st[j] && acc[j] == c && step[i] - step[j] < 6) any = TRUE;
+                }
+                if (!any) break;
+            }
+            acc[i] = (byte) c;
+        }
+    }
+    for (i = 0; i < cnt; i++) {
+        x = xc + (disp[i] ? 2 * rx : 0);
+        y = StepY(step[i]);
+        if (step[i] >= 12) for (k = 12; k <= step[i]; k += 2) Ledger(x, StepY(k), rx);
+        if (step[i] <= -12) for (k = -12; k >= step[i]; k -= 2) Ledger(x, StepY(k), rx);
+        if (step[i] == 0) Ledger(x, y, rx);         /* c' */
+        GArea(LitColor(nl[i], FALSE));
+        GrFillEllipse(curGs, x - rx, y - ry, x + rx + 1, y + ry + 1);
+        GLine(CL_INK);
+        GrDrawEllipse(curGs, x - rx, y - ry, x + rx, y + ry);
+        if (st[i]) Sharp(xc - rx - sp * 4 / 5 - (sword) acc[i] * sp, y);
+        if (sh[i]) {
+            Font((word) (sp + 2), TRUE);
+            GText(CL_INK);
+            /* 8 = eine Oktave hoeher (tiefer) zu spielen, 15 = zwei */
+            p = PutNum(buf, sh[i] > 0 ? 7 * sh[i] + 1 : 7 * -sh[i] + 1, 1);
+            GrDrawText(curGs, x + rx + sp / 2 + (disp[i] ? 0 : 2 * rx),
+                       y - (sword) sp / 2 - 1, buf, (word) (p - buf));
+        }
+    }
+
+    /* Akkord und Notennamen rechts */
+    if (!(sShow & SHOW_NAMES) || !cnt) return;
+    tx = sx1 + sp * 2;
+    if (W - tx < 40) return;
+    fsBig = (word) (sp * 3);
+    if (fsBig > 40) fsBig = 40;
+    if (fsBig < 12) fsBig = 12;
+    fsSmall = (word) (sp * 2);
+    if (fsSmall > 22) fsSmall = 22;
+    if (fsSmall < 9) fsSmall = 9;
+    if (ChordName(buf, nl, cnt)) {
+        Font(fsBig, TRUE);
+        GText(CL_CHORD);
+        GrDrawText(curGs, tx, yTre - (sword) fsBig / 2, buf, 0);
+    }
+    Font(fsSmall, FALSE);
+    GText(CL_STAFF);
+    y = yBas - (sword) fsSmall / 2;
+    if (cnt == 1) {
+        /* einzelner Ton: Frequenz */
+        k = (sword) freq10[nl[0] > 108 ? 108 : nl[0]];
+        p = PutNum(buf, (word) k / 10, 1);
+        *p++ = ',';
+        p = PutNum(p, (word) k % 10, 1);
+        *p++ = ' ';
+        p = PutField(p, @StrStatus, 2);
+        GrDrawText(curGs, tx, y, buf, 0);
+        return;
+    }
+    x = tx;
+    for (i = 0; i < cnt; i++) {
+        p = NoteName(buf, nl[i]);
+        k = (sword) GrTextWidth(curGs, buf, (word) (p - buf));
+        if (x + k > W - 4) {
+            x = tx;
+            y += (sword) fsSmall + 3;
+            if (y + (sword) fsSmall > stY1) break;
+        }
+        GrDrawText(curGs, x, y, buf, (word) (p - buf));
+        x += k + (sword) fsSmall / 2 + 2;
+    }
+}
+
+/* ---- Aufteilung der Flaeche ---- */
+
+static void
+Layout(void)
+{
+    sword stH, feltH, oct;
+
+    switch (sRange) {
+    case RG_2:  oct = 2; break;
+    case RG_3:  oct = 3; break;
+    case RG_5:  oct = 5; break;
+    case RG_88: oct = 0; break;
+    default:    oct = 4; break;
+    }
+    if (oct) {
+        /* Ausschnitt um die Computertastatur (c .. f''): bei 2 und 3
+         * Oktaven ab ihrem c, bei 4 und 5 eine Oktave tiefer */
+        lo = (oct >= 4) ? sKbBase - 12 : sKbBase;
+        if (lo < 24) lo = 24;
+        if (lo + 12 * oct > 108) lo = (byte) (108 - 12 * oct);
+        hi = (byte) (lo + 12 * oct);
+    } else {
+        lo = 21;
+        hi = 108;
+    }
+    nWhite = WhiteNum(hi) - WhiteNum(lo) + 1;
+
+    lidH = H / 13;
+    if (lidH < 16) lidH = 16;
+    if (lidH > 40) lidH = 40;
+    stH = 0;
+    sp = 0;
+    if (sShow & SHOW_STAFF) {
+        stH = (H - lidH) * 42 / 100;
+        sp = stH / 20;
+        if (sp < 3) stH = sp = 0;
+    }
+    stY0 = lidH;
+    stY1 = lidH + stH;
+    /* zwei Systeme mit vier Linienabstaenden Luecke, Platz fuer Hilfslinien */
+    yTre = stY0 + stH / 2 - 2 * sp;
+    yBas = stY0 + stH / 2 + 2 * sp;
+    sx0 = 6 + sp;
+    sx1 = (sShow & SHOW_NAMES) ? W * 62 / 100 : W - 6 - sp;
+    feltH = H / 60 + 3;
+    feltY = stY1;
+    kY0 = stY1 + feltH;
+    kY1 = H - (H / 120 + 2);
+    kX0 = 2;
+    kW = W - 4;
+    bW = (sword) ((kW / (sword) nWhite) * 58 / 100);
+    if (bW < 3) bW = 3;
+    bH = (kY1 - kY0) * 63 / 100;
+}
+
+static void
+PaintAll(void)
+{
+    Layout();
+    PaintLid();
+    PaintStaff();
+    PaintFelt();
+    PaintKeys();
+    GArea(CL_BG);
+    GrFillRect(curGs, 0, kY1, W, H);
+}
+
+/* Direkt zeichnen (ausserhalb von MSG_VIS_DRAW) */
+static Boolean
+BeginDirect(void)
+{
+    curGs = @call KContent::MSG_VIS_VUP_CREATE_GSTATE();
+    if (!curGs) return FALSE;
+    GrApplyTranslation(curGs, MakeWWFixed(orgX), MakeWWFixed(orgY));
+    return TRUE;
+}
+
+static void
+EndDirect(void)
+{
+    GrDestroyState(curGs);
+    curGs = NullHandle;
+}
+
+static void
+RedrawLid(void)
+{
+    if (BeginDirect()) {
+        PaintLid();
+        EndDirect();
+    }
+}
+
+static void
+RedrawFelt(void)
+{
+    if (BeginDirect()) {
+        PaintFelt();
+        EndDirect();
+    }
+}
+
+/* geaenderte Tasten und Notenzeile nachzeichnen */
+static void
+Flush(void)
+{
+    word i;
+    Boolean any = FALSE;
+
+    for (i = 0; i < 16; i++) if (dirty[i]) any = TRUE;
+    if (!any && !staffDirty) return;
+    if (BeginDirect()) {
+        for (i = lo; i <= hi; i++) {
+            if (dirty[i >> 3] & (1 << (i & 7))) PaintKey((byte) i);
+        }
+        if (staffDirty) PaintStaff();
+        EndDirect();
+    }
+    memset(dirty, 0, sizeof(dirty));
+    staffDirty = FALSE;
+}
+
+#pragma code_seg()
+
+/***********************************************************************
+ *              Toene, Pedal, Aufnahme (UI-Thread)
+ ***********************************************************************/
+
+static void
+RecEvent(byte st, byte d1, byte d2)
+{
+    dword now;
+
+    if (songMode != MODE_REC) return;
+    now = TimerGetCount();
+    if (!recStarted) {
+        recStarted = TRUE;
+        recT0 = now;
+    }
+    SongAdd((now - recT0) * 50UL / 3, st, d1, d2, 0);
+}
+
+static void
+MarkKey(byte n)
+{
+    dirty[n >> 3] |= (byte) (1 << (n & 7));
+    staffDirty = TRUE;
+}
+
+static void
+NoteSet(byte n, byte src, byte vel)
+{
+    byte was;
+
+    if (n > 127) return;
+    was = keyState[n];
+    if ((src & SRC_SONG) && (was & SRC_SONG)) {
+        @send process::MSG_KP_NOTE(n, 0);           /* neu anschlagen */
+    }
+    keyState[n] |= src;
+    if (!was || src == SRC_SONG) @send process::MSG_KP_NOTE(n, vel);
+    if (src != SRC_SONG) RecEvent(EV_ON, n, vel);
+    MarkKey(n);
+}
+
+static void
+NoteClr(byte n, byte src)
+{
+    if (n > 127 || !(keyState[n] & src)) return;
+    keyState[n] &= ~src;
+    if (!keyState[n]) @send process::MSG_KP_NOTE(n, 0);
+    if (src != SRC_SONG) RecEvent(EV_OFF, n, 0);
+    MarkKey(n);
+}
+
+static void
+UpdatePedal(Boolean live)
+{
+    byte p = (pedKey || pedBox || pedSong) ? 1 : 0;
+
+    if (p == pedSent) return;
+    pedSent = p;
+    @send process::MSG_KP_PEDAL(p);
+    if (live) RecEvent(EV_PEDAL, p, 0);
+    RedrawLid();
+}
+
+/* alle gespielten Toene einer Herkunft los */
+static void
+ReleaseAll(byte src)
+{
+    word n;
+    for (n = 0; n < 128; n++) if (keyState[n] & src) NoteClr((byte) n, src);
+}
+
+static void
+StopTimer(void)
+{
+    if (seqTimer) {
+        TimerStop(seqTimer, seqTimerId);
+        seqTimer = NullHandle;
+    }
+}
+
+static void
+StartTimer(void)
+{
+    if (!seqTimer) {
+        seqTimer = TimerStart(TIMER_EVENT_CONTINUAL, @KContent, 1, MSG_KL_TICK,
+                              1, &seqTimerId);
+    }
+}
+
+static void
+StopRecord(void)
+{
+    word n;
+
+    if (songMode != MODE_REC) return;
+    for (n = 0; n < 128; n++) {
+        if (keyState[n] & (SRC_MOUSE | SRC_KBD)) RecEvent(EV_OFF, (byte) n, 0);
+    }
+    if (pedKey || pedBox) RecEvent(EV_PEDAL, 0, 0);
+    songMode = MODE_IDLE;
+    StopTimer();
+    if (!nEv) songName[0] = 0;
+    RedrawLid();
+}
+
+static void
+StopPlay(void)
+{
+    if (songMode != MODE_PLAY) return;
+    songMode = MODE_IDLE;
+    StopTimer();
+    ReleaseAll(SRC_SONG);
+    pedSong = 0;
+    UpdatePedal(FALSE);
+    Flush();
+    RedrawLid();
+}
+
+static void
+StopAll(void)
+{
+    StopRecord();
+    StopPlay();
+}
+
+static void
+StartPlay(void)
+{
+    KEvent *e;
+
+    StopAll();
+    if (!nEv || !hSong) return;
+    e = (KEvent *) MemLock(hSong);
+    lastSongT = e[nEv - 1].t;
+    MemUnlock(hSong);
+    playPos = 0;
+    playBase = 0;
+    playT0 = TimerGetCount();
+    shownSec = 0xffff;
+    songMode = MODE_PLAY;
+    StartTimer();
+    RedrawLid();
+}
+
+static void
+StartRecord(void)
+{
+    if (songMode == MODE_REC) {
+        StopRecord();
+        return;
+    }
+    StopAll();
+    SongClear();
+    strcpy(songName, STR(@StrRecName));
+    recStarted = FALSE;
+    shownSec = 0xffff;
+    songMode = MODE_REC;
+    StartTimer();
+    RedrawLid();
+}
+
+/* Wiedergabe weiterschalten (je Uhr-Tick) */
+static void
+SeqTick(void)
+{
+    dword  now = TimerGetCount(), ms;
+    KEvent *e;
+    word   sec;
+
+    if (songMode == MODE_REC) {
+        sec = recStarted ? (word) ((now - recT0) / 60) : 0;
+        if (sec != shownSec) {
+            shownSec = sec;
+            RedrawLid();
+        }
+        return;
+    }
+    if (songMode != MODE_PLAY) {
+        StopTimer();
+        return;
+    }
+    ms = SongMs(now);
+    e = (KEvent *) MemLock(hSong);
+    while (playPos < nEv && e[playPos].t <= ms) {
+        switch (e[playPos].st) {
+        case EV_ON:
+            NoteSet(e[playPos].d1, SRC_SONG, e[playPos].d2);
+            break;
+        case EV_OFF:
+            NoteClr(e[playPos].d1, SRC_SONG);
+            break;
+        case EV_PEDAL:
+            pedSong = e[playPos].d1;
+            UpdatePedal(FALSE);
+            break;
+        }
+        playPos++;
+    }
+    MemUnlock(hSong);
+    Flush();
+    sec = (word) (ms / 1000);
+    if (sec != shownSec) {
+        shownSec = sec;
+        RedrawLid();
+    }
+    if (playPos >= nEv && ms > lastSongT + 800) StopPlay();
+}
+
+/* Computertastatur verschieben; Tastatur folgt, wenn noetig */
+static void
+SetKbBase(sword b)
+{
+    if (b < 24 || b > 84) return;
+    ReleaseAll(SRC_KBD);
+    Flush();
+    sKbBase = (byte) b;
+    if (sRange != RG_88) {
+        Layout();
+        @send KContent::MSG_VIS_INVALIDATE();       /* Ausschnitt wandert mit */
+        return;
+    }
+    RedrawFelt();
+}
+
+/* Computertastatur (deutsche Belegung):
+ * untere Reihe  Y S X D C V G B H N J M , L . oe -   = c .. e'
+ * obere Reihe   Q 2 W 3 E R 5 T 6 Z 7 U I 9 O 0 P ue = c' .. f'' */
+static const char kLow[] = "ysxdcvgbhnjm,l.\232-";
+static const char kHigh[] = "q2w3er5t6z7ui9o0p\237";
+
+static byte
+CharToNote(byte ch)
+{
+    word i;
+
+    if (ch >= 'A' && ch <= 'Z') ch += 'a' - 'A';
+    if (ch == 0x85) ch = 0x9a;                  /* Oe -> oe */
+    if (ch == 0x86) ch = 0x9f;                  /* Ue -> ue */
+    for (i = 0; kLow[i]; i++) {
+        if ((byte) kLow[i] == ch) return sKbBase + (byte) i;
+    }
+    for (i = 0; kHigh[i]; i++) {
+        if ((byte) kHigh[i] == ch) return sKbBase + 12 + (byte) i;
+    }
+    return NO_NOTE;
+}
+
+static void
+Fullscreen(void)
+{
+    if (@call KPrimary::MSG_GEN_DISPLAY_GET_MAXIMIZED()) {
+        @call KPrimary::MSG_GEN_DISPLAY_SET_NOT_MAXIMIZED();
+    } else {
+        @call KPrimary::MSG_GEN_DISPLAY_SET_MAXIMIZED();
+    }
+}
+
+static void
+SelectInstrument(word i)
+{
+    if (i >= NINSTR) return;
+    sInstr = (byte) i;
+    @call KInstrList::MSG_GEN_ITEM_GROUP_SET_SINGLE_SELECTION(i, FALSE);
+    @send process::MSG_KP_SET_INSTR(i);
+    RedrawLid();
+}
+
+/* Liefert TRUE, wenn die Taste verarbeitet wurde */
+static Boolean
+HandleKey(word character, word flags)
+{
+    byte    lo8 = (byte) character;
+    Boolean ctrl = ((character >> 8) == CS_CONTROL);
+    Boolean rel = (flags & CF_RELEASE) != 0;
+    Boolean first = (flags & CF_FIRST_PRESS) != 0;
+    byte    n;
+
+    if (ctrl) {
+        if (rel || !first) {
+            return (lo8 == VC_LEFT || lo8 == VC_RIGHT || lo8 == VC_UP ||
+                    lo8 == VC_DOWN || lo8 == VC_ESCAPE);
+        }
+        switch (lo8) {
+        case VC_LEFT:
+            SetKbBase((sword) sKbBase - 12);
+            return TRUE;
+        case VC_RIGHT:
+            SetKbBase((sword) sKbBase + 12);
+            return TRUE;
+        case VC_UP:
+            if (sInstr > 0) SelectInstrument(sInstr - 1);
+            return TRUE;
+        case VC_DOWN:
+            SelectInstrument(sInstr + 1);
+            return TRUE;
+        case VC_ESCAPE:
+            StopAll();
+            ReleaseAll(SRC_MOUSE | SRC_KBD);
+            pedKey = pedBox = 0;
+            @call KPedalGroup::MSG_GEN_BOOLEAN_GROUP_SET_GROUP_STATE(0, 0);
+            UpdatePedal(TRUE);
+            @send process::MSG_KP_ALL_OFF();
+            Flush();
+            return TRUE;
+        case VC_F1:
+            HelpSendHelpNotification(HT_NORMAL_HELP, "TOC", HELP_FILE);
+            return TRUE;
+        case VC_F11:
+            Fullscreen();
+            return TRUE;
+        }
+        return FALSE;
+    }
+    if ((character >> 8) == CS_BSW && lo8 == C_SPACE) {
+        if (rel) pedKey = 0;
+        else if (first) pedKey = 1;
+        UpdatePedal(TRUE);
+        return TRUE;
+    }
+    n = CharToNote(lo8);
+    if (n == NO_NOTE) return FALSE;
+    if (rel) NoteClr(n, SRC_KBD);
+    else if (first) NoteSet(n, SRC_KBD, veloTab[sVelo]);
+    Flush();
+    return TRUE;
+}
+
+/* Taste unter dem Mauszeiger, dazu die Anschlagstaerke */
+static byte
+KeyAt(sword x, sword y, byte *vel)
+{
+    word  i;
+    sword cx, v;
+    byte  n, m;
+
+    if (y < kY0 || y >= kY1 || x < kX0 || x >= kX0 + kW) return NO_NOTE;
+    i = (word) ((((sdword) (x - kX0)) * (sword) nWhite) / kW);
+    if (i >= nWhite) i = nWhite - 1;
+    /* weisse Taste Nummer i */
+    n = lo;
+    while (n < hi && (IsBlack(n) || WhiteNum(n) - WhiteNum(lo) < i)) n++;
+    if (y < kY0 + bH) {
+        /* schwarze Tasten links und rechts davon */
+        for (m = (n > lo ? n - 1 : n); m <= n + 1 && m <= hi; m++) {
+            if (!IsBlack(m) || m <= lo || m >= hi) continue;
+            cx = WhiteX(WhiteNum(m - 1) - WhiteNum(lo) + 1);
+            if (x >= cx - bW / 2 && x < cx - bW / 2 + bW) {
+                n = m;
+                break;
+            }
+        }
+    }
+    /* weiter vorn angeschlagen = lauter */
+    v = 40 + (sword) (((sdword) (y - kY0) * 87) / ((IsBlack(n) ? bH : kY1 - kY0) + 1));
+    if (v > 127) v = 127;
+    *vel = (byte) v;
+    return n;
+}
+
+/***********************************************************************
+ *              Spielflaeche (UI-Thread)
+ ***********************************************************************/
+
+@method KContentClass, MSG_VIS_DRAW
+{
+    orgX = pself->VI_bounds.R_left;
+    orgY = pself->VI_bounds.R_top;
+    W = pself->VI_bounds.R_right - pself->VI_bounds.R_left;
+    H = pself->VI_bounds.R_bottom - pself->VI_bounds.R_top;
+    if (W < 40 || H < 40) return;
+    curGs = gstate;
+    GrSaveState(gstate);
+    GrApplyTranslation(gstate, MakeWWFixed(orgX), MakeWWFixed(orgY));
+    PaintAll();
+    GrRestoreState(gstate);
+    curGs = NullHandle;
+    memset(dirty, 0, sizeof(dirty));
+    staffDirty = FALSE;
+}
+
+/* Fenster groesser/kleiner: alles neu aufteilen und zeichnen */
+@method KContentClass, MSG_META_CONTENT_VIEW_SIZE_CHANGED
+{
+    @callsuper();
+    if (viewWidth > 40 && viewHeight > 40) {
+        W = (sword) viewWidth;
+        H = (sword) viewHeight;
+    }
+    Layout();
+    @send self::MSG_VIS_INVALIDATE();
+}
+
+@method KContentClass, MSG_META_KBD_CHAR
+{
+    if (!(flags & CF_STATE_KEY) &&
+        !((flags >> 8) & (SS_LALT | SS_RALT | SS_LCTRL | SS_RCTRL))) {
+        if (HandleKey(character, flags)) return;
+    }
+    @callsuper();
+}
+
+@method KContentClass, MSG_KL_KEY
+{
+    HandleKey(character, flags);
+}
+
+/* Fenster verliert den Fokus: gespielte Toene aus */
+@method KContentClass, MSG_META_LOST_SYS_FOCUS_EXCL
+{
+    @callsuper();
+    @send self::MSG_KL_PANIC();
+}
+
+@method KContentClass, MSG_KL_PANIC
+{
+    ReleaseAll(SRC_MOUSE | SRC_KBD);
+    mouseNote = NO_NOTE;
+    if (pedKey) {
+        pedKey = 0;
+        UpdatePedal(TRUE);
+    }
+    Flush();
+}
+
+@method KContentClass, MSG_META_START_SELECT
+{
+    sword x = (sword) xPosition - orgX;
+    sword y = (sword) yPosition - orgY;
+    byte  n, vel;
+
+    retVal->flags = MRF_PROCESSED;
+    @send KView::MSG_META_GRAB_FOCUS_EXCL();
+    n = KeyAt(x, y, &vel);
+    if (n == NO_NOTE) return;
+    mouseNote = n;
+    NoteSet(n, SRC_MOUSE, vel);
+    Flush();
+    mouseDown = TRUE;
+    @call self::MSG_VIS_GRAB_MOUSE();
+}
+
+@method KContentClass, MSG_META_PTR
+{
+    sword x = (sword) xPosition - orgX;
+    sword y = (sword) yPosition - orgY;
+    byte  n, vel;
+
+    retVal->flags = MRF_PROCESSED;
+    if (!mouseDown || mouseNote == NO_NOTE) return;
+    /* ueber die Tasten gleiten */
+    n = KeyAt(x, y, &vel);
+    if (n != NO_NOTE && n != mouseNote) {
+        NoteClr(mouseNote, SRC_MOUSE);
+        mouseNote = n;
+        NoteSet(n, SRC_MOUSE, vel);
+        Flush();
+    }
+}
+
+@method KContentClass, MSG_META_END_SELECT
+{
+    retVal->flags = MRF_PROCESSED;
+    if (!mouseDown) return;
+    mouseDown = FALSE;
+    @call self::MSG_VIS_RELEASE_MOUSE();
+    if (mouseNote != NO_NOTE) {
+        NoteClr(mouseNote, SRC_MOUSE);
+        mouseNote = NO_NOTE;
+        Flush();
+    }
+}
+
+@method KContentClass, MSG_KL_SET_INSTRUMENT
+{
+    sInstr = (byte) selection;
+    @send process::MSG_KP_SET_INSTR(selection);
+    RedrawLid();
+}
+
+@method KContentClass, MSG_KL_SET_RANGE
+{
+    sRange = (byte) selection;
+    Layout();
+    @call self::MSG_VIS_INVALIDATE();
+}
+
+@method KContentClass, MSG_KL_SET_LIGHT
+{
+    sLight = (byte) selection;
+    @call self::MSG_VIS_INVALIDATE();
+}
+
+@method KContentClass, MSG_KL_SET_COLORS
+{
+    sRgb = (selection == COL_RGB);
+    @call self::MSG_VIS_INVALIDATE();
+}
+
+@method KContentClass, MSG_KL_SET_VELO
+{
+    sVelo = (byte) selection;
+}
+
+@method KContentClass, MSG_KL_SET_SHOW
+{
+    sShow = (byte) selectedBooleans;
+    Layout();
+    @call self::MSG_VIS_INVALIDATE();
+}
+
+@method KContentClass, MSG_KL_SET_PEDAL
+{
+    pedBox = (selectedBooleans & 1) ? 1 : 0;
+    UpdatePedal(TRUE);
+}
+
+@method KContentClass, MSG_KL_SET_TEMPO
+{
+    dword now = TimerGetCount();
+    word  t = (word) (value >> 16);
+
+    if (t < 25 || t > 200) return;
+    if (songMode == MODE_PLAY) {
+        playBase = SongMs(now);
+        playT0 = now;
+    }
+    sTempo = t;
+}
+
+@method KContentClass, MSG_KL_RECORD
+{
+    StartRecord();
+}
+
+@method KContentClass, MSG_KL_PLAY
+{
+    StartPlay();
+}
+
+@method KContentClass, MSG_KL_STOP
+{
+    StopAll();
+}
+
+@method KContentClass, MSG_KL_FULLSCREEN
+{
+    Fullscreen();
+}
+
+@method KContentClass, MSG_KL_TICK
+{
+    SeqTick();
+}
+
+/* MIDI-Datei geladen (instr: Instrument, 0xfffe = keins, 0xffff = Fehler) */
+@method KContentClass, MSG_KL_SONG_LOADED
+{
+    if (instr < NINSTR) SelectInstrument(instr);
+    RedrawLid();
+    if (instr != 0xffff) StartPlay();
+}

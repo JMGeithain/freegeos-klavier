@@ -1,0 +1,4 @@
+test/harness
+test/harness_gen.c
+test/out/
+__pycache__/

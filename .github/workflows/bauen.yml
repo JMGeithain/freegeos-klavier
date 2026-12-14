@@ -1,0 +1,67 @@
+# Baut Klavier mit dem FreeGEOS-SDK (bluewaysw/pcgeos, CI-latest) und
+# Open Watcom 2 (Snapshot 2020-12-01) unter Linux.
+name: Bauen
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  bauen:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Open Watcom und FreeGEOS-SDK holen
+        run: |
+          mkdir -p $HOME/watcom
+          curl -sSL https://github.com/open-watcom/open-watcom-v2/releases/download/2020-12-01-Build/ow-snapshot.tar.gz | tar xz -C $HOME/watcom
+          git clone --depth 1 https://github.com/bluewaysw/pcgeos.git $HOME/pcgeos
+          curl -sSL -o $HOME/sdk.zip https://github.com/bluewaysw/pcgeos/releases/download/CI-latest/pcgeos-sdk.zip
+          mkdir -p $HOME/sdk && unzip -q $HOME/sdk.zip -d $HOME/sdk
+          cp -rn $HOME/sdk/Installed/Include $HOME/sdk/Installed/Library $HOME/sdk/Installed/Driver $HOME/pcgeos/Installed/
+
+      - name: Umgebung setzen
+        run: |
+          echo "WATCOM=$HOME/watcom" >> $GITHUB_ENV
+          echo "INCLUDE=$HOME/watcom/lh" >> $GITHUB_ENV
+          echo "ROOT_DIR=$HOME/pcgeos" >> $GITHUB_ENV
+          echo "LOCAL_ROOT=$HOME/pcgeos/Local" >> $GITHUB_ENV
+          echo "$HOME/pcgeos/bin" >> $GITHUB_PATH
+          echo "$HOME/watcom/binl64" >> $GITHUB_PATH
+
+      - name: SDK-Werkzeuge bauen (pmake, goc, glue ...)
+        run: |
+          cd $ROOT_DIR/Tools/pmake/pmake && wmake install
+          cd $ROOT_DIR/Installed/Tools && pmake install
+
+      - name: Klavier bauen
+        run: |
+          mkdir -p $LOCAL_ROOT/Appl
+          cp -r Klavier $LOCAL_ROOT/Appl/Klavier
+          cd $LOCAL_ROOT/Appl/Klavier
+          mkmf
+          pmake depend
+          pmake klavierec.geo | tee build-ec.log
+          pmake klavier.geo | tee build-nc.log
+          grep -h "warnings" build-ec.log build-nc.log
+          ls -la *.geo
+
+      - name: Pruefstand (gcc)
+        run: |
+          cd test
+          pip install --break-system-packages -q mido
+          mkdir -p out
+          python3 midi_check.py erzeuge
+          python3 mkharness.py
+          gcc -Wno-unknown-pragmas -o harness main.c -lm
+          ./harness
+          python3 midi_check.py pruefe
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: klavier-geo
+          path: |
+            ${{ env.LOCAL_ROOT }}/Appl/Klavier/klavier.geo
+            ${{ env.LOCAL_ROOT }}/Appl/Klavier/klavierec.geo

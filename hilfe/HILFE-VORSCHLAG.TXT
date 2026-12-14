@@ -1,0 +1,104 @@
+KLAVIER HILFE - VORSCHLAG
+=========================
+
+In GeoWrite schreiben und zur FreeGEOS-Hilfe "Klavier Hilfe" umwandeln
+(USERDATA\HELP). Kontext der ersten Seite: TOC.
+
+--------------------------------------------------------------------
+Seite TOC: Klavier
+--------------------------------------------------------------------
+Klavier ist ein Tasteninstrument mit zw”lf Kl„ngen. Sie k”nnen mit der
+Maus oder der Computertastatur spielen, mehrere T”ne gleichzeitig, mit
+Haltepedal. šber der Tastatur zeigt eine Notenzeile, welche T”ne gerade
+klingen, und wie der Akkord heiát.
+
+  - Spielen (Seite SPIELEN)
+  - Kl„nge (Seite KLAENGE)
+  - Notenzeile (Seite NOTEN)
+  - Aufnehmen und MIDI-Dateien (Seite MIDI)
+  - Ansicht und Vollbild (Seite ANSICHT)
+
+--------------------------------------------------------------------
+Seite SPIELEN: Spielen
+--------------------------------------------------------------------
+Maus: Klicken Sie auf eine Taste. Je weiter vorn (unten) Sie die Taste
+treffen, desto kr„ftiger der Anschlag. Halten Sie die Maustaste gedrckt
+und ziehen Sie ber die Tasten, um zu gleiten.
+
+Computertastatur: Die untere Buchstabenreihe Y X C V B N M , . - spielt
+die weiáen Tasten von c bis e', die Reihe darber (S D G H J L ™) die
+schwarzen. Die obere Reihe Q W E R T Z U I O P š spielt c' bis f'', die
+Ziffern 2 3 5 6 7 9 0 die schwarzen Tasten dazu. Der hellrote Streifen
+ber der Tastatur zeigt, welche Tasten die Computertastatur gerade
+spielt. Mit Pfeil links und rechts verschieben Sie sie um eine Oktave.
+
+Haltepedal: Leertaste gedrckt halten oder "Pedal" in der Bedienleiste
+ankreuzen. Losgelassene T”ne klingen dann weiter.
+
+Anschlag der Computertastatur: Men Klang, weich, mittel oder kr„ftig.
+
+Esc schaltet alle T”ne aus.
+
+--------------------------------------------------------------------
+Seite KLAENGE: Kl„nge
+--------------------------------------------------------------------
+W„hlen Sie den Klang in der Bedienleiste oder mit Pfeil hoch/runter:
+Flgel, E-Piano, Cembalo, Kirchenorgel, Jazz-Orgel, Harmonium,
+Akkordeon, Celesta, Vibraphon, Spieluhr, Streicher und Harfe.
+
+Flgel, E-Piano, Harfe und Vibraphon werden lauter und heller, wenn Sie
+kr„ftiger anschlagen. Orgel und Cembalo klingen - wie die echten -
+immer gleich laut.
+
+Men Klang:
+  Hall         ohne, Zimmer, Saal oder Kirche
+  Lautst„rke   leise, mittel, laut, sehr laut
+  Soundkarte   alle Kl„nge in voller Qualit„t
+  FM-Synthesizer / PC-Lautsprecher
+               wenn keine Soundkarte mit Sample-Wiedergabe da ist
+
+--------------------------------------------------------------------
+Seite NOTEN: Notenzeile
+--------------------------------------------------------------------
+Jeder klingende Ton erscheint als farbiger Notenkopf im Violin- oder
+Bassschlssel (ab c' im Violinschlssel). Sehr hohe oder tiefe T”ne
+stehen eine oder zwei Oktaven versetzt, daneben eine 8 oder 15.
+
+Rechts steht der Name des Akkords (zum Beispiel C-Dur, a-Moll, G7,
+Cmaj7). Liegt nicht der Grundton unten, steht der Basston nach dem
+Schr„gstrich: C-Dur/E. Bei zwei T”nen steht das Intervall (Terz, Quinte
+...), bei einem Ton sein Name und seine Frequenz in Hertz. Darunter
+alle Notennamen: C (groáe Oktave), c (kleine Oktave), c' (eingestrichen)
+und so weiter.
+
+Im Men Ansicht lassen sich Notenzeile sowie Akkord- und Notennamen
+ausschalten - dann wird die Tastatur gr”áer.
+
+--------------------------------------------------------------------
+Seite MIDI: Aufnehmen und MIDI-Dateien
+--------------------------------------------------------------------
+Aufnehmen: "Aufnahme" anklicken und spielen. Oben rechts l„uft die Zeit
+mit. "Stopp" beendet die Aufnahme. "Abspielen" spielt sie vor.
+
+Speichern: Datei, "Aufnahme als MIDI-Datei speichern". Ordner w„hlen,
+Namen eingeben (h”chstens 8 Zeichen, .MID wird angeh„ngt). Die Datei
+l„sst sich in jedem Notenprogramm ”ffnen.
+
+™ffnen: Datei, "MIDI-Datei ”ffnen". Die Datei wird gleich abgespielt;
+die Tasten leuchten dabei grn. Steht in der Datei ein Instrument, w„hlt
+Klavier den passenden Klang. Mit "Tempo %" spielen Sie langsamer (zum
+Mitlesen und šben) oder schneller.
+
+--------------------------------------------------------------------
+Seite ANSICHT: Ansicht und Vollbild
+--------------------------------------------------------------------
+Das Fenster l„sst sich beliebig groá ziehen; Tastatur und Notenzeile
+wachsen mit. F11 oder Ansicht, "Vollbild" fllt den ganzen Bildschirm.
+
+Tastatur: 2 Oktaven (sehr groáe Tasten), 3, 4 oder 5 Oktaven oder alle
+88 Tasten eines Konzertflgels.
+
+Leuchtfarbe: blau beim eigenen Spiel und grn bei der Wiedergabe - oder
+Regenbogenfarben, bei denen jeder Ton seine eigene Farbe hat.
+
+16 Farben / Echtfarben: fr Bildschirmtreiber mit wenigen Farben.

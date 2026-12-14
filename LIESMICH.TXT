@@ -1,0 +1,56 @@
+KLAVIER 1.0 FöR FREEGEOS
+========================
+
+Mehrstimmiges Tasteninstrument mit zwîlf KlÑngen: FlÅgel, E-Piano,
+Cembalo, Kirchenorgel, Jazz-Orgel, Harmonium, Akkordeon, Celesta,
+Vibraphon, Spieluhr, Streicher, Harfe. Gro·e Tastatur, die mit dem
+Fenster mitwÑchst (bis Vollbild), Notenzeile mit Akkord- und
+Notennamen, farbig leuchtende Tasten, Aufnahme und Wiedergabe von
+MIDI-Dateien.
+
+INSTALLATION
+  klavier.geo (oder klavierec.geo, die FehlerprÅf-Version) in den
+  Ordner WORLD der FreeGEOS-Installation kopieren, FreeGEOS starten und
+  im GeoManager "Klavier" îffnen.
+  FÅr den vollen Klang: Soundkarte mit Sample-Wiedergabe (DOSBox: Sound
+  Blaster 16) und genug Rechenzeit (DOSBox cycles=max). Ohne sie spielt
+  der FM-Synthesizer bzw. PC-Lautsprecher (MenÅ Klang).
+
+BEDIENUNG
+  Maus           Taste anklicken, weiter vorn = lauter; mit gedrÅckter
+                 Maustaste Åber die Tasten gleiten
+  untere Reihe   Y S X D C V G B H N J M , L . ô -    c bis e'
+  obere Reihe    Q 2 W 3 E R 5 T 6 Z 7 U I 9 O 0 P ö  c' bis f''
+  Leertaste      Haltepedal
+  Pfeil links/rechts  Computertastatur eine Oktave tiefer/hîher
+  Pfeil hoch/runter   voriger/nÑchster Klang
+  Esc            alles aus
+  F11            Vollbild ein/aus
+  F1             Hilfe
+
+BEDIENLEISTE
+  Klang, Pedal, Aufnahme, Abspielen, Stopp, Tempo % (25 bis 200)
+
+MENöS
+  Datei     MIDI-Datei îffnen (spielt gleich ab), Aufnahme als
+            MIDI-Datei speichern, Info Åber Klavier
+  Klang     Hall (ohne, Zimmer, Saal, Kirche), LautstÑrke, Anschlag der
+            Computertastatur, Soundkarte oder FM-Synthesizer
+  Ansicht   Vollbild, Tastatur (2/3/4/5 Oktaven, 88 Tasten),
+            Notenzeile, Akkord- und Notennamen, Leuchtfarbe (blau/grÅn
+            oder Regenbogen), 16 Farben / Echtfarben
+
+MIDI
+  Speichern: Format 0, 480 Ticks je Viertel, 120 SchlÑge je Minute,
+  Name 8.3 (.MID wird angehÑngt). ôffnen: Format 0 und 1, Tempowechsel,
+  Schlagzeug wird ausgelassen, bis zu 7000 Ereignisse.
+
+HILFE
+  Die Hilfedatei hei·t "Klavier Hilfe" (USERDATA\HELP), Kontext TOC.
+  Vorschlag: HILFE\HILFE-VORSCHLAG.TXT
+
+KENNUNG
+  Token KLAV, Hersteller-ID 16506
+  Einstellungen in GEOS.INI, Abschnitt [Klavier]
+
+2026 (c) Johannes Mîller, Syhra - Apache-Lizenz 2.0
