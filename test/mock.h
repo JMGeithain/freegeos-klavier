@@ -21,6 +21,10 @@ typedef dword WWFixedAsDWord;
 typedef struct { sword P_x, P_y; } Point;
 typedef struct { word flags; } MouseReturnParams;
 #define MRF_PROCESSED 0x8000
+#define MAKE_SIZE_DWORD(w, h) (((dword) (h) << 16) | (word) (w))
+#define VOF_GEOMETRY_INVALID 0x80
+#define VOF_IMAGE_INVALID 0x20
+#define VUM_DELAYED_VIA_UI_QUEUE 3
 #define CF_INDEX 0
 #define CF_RGB 2
 #define ODD_EVEN 0

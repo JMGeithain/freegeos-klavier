@@ -152,8 +152,14 @@ typedef struct {
     @message void MSG_KL_REDRAW();
 @endc;
 
+/* Die Spielflaeche selbst: zeichnet, nimmt die Maus und ist so gross wie
+ * die Ansicht (ein VisContent ohne Kinder zeichnet in FreeGEOS nicht). */
+@class KPianoClass, VisClass;
+@endc;
+
 @classdecl KProcessClass, neverSaved;
 @classdecl KContentClass;
+@classdecl KPianoClass;
 
 /***********************************************************************
  *              Programmsymbol, Texte
@@ -596,8 +602,12 @@ typedef struct {
 @start Content;
 
 @object KContentClass KContent = {
+    VCI_comp = @KPiano;
     VCNI_view = KView;
     VCNI_attrs = @default | VCNA_SAME_WIDTH_AS_VIEW | VCNA_SAME_HEIGHT_AS_VIEW;
+}
+
+@object KPianoClass KPiano = {
 }
 
 @end Content;
@@ -2519,7 +2529,7 @@ PaintAll(void)
 static Boolean
 BeginDirect(void)
 {
-    curGs = @call KContent::MSG_VIS_VUP_CREATE_GSTATE();
+    curGs = @call KPiano::MSG_VIS_VUP_CREATE_GSTATE();
     if (!curGs) return FALSE;
     GrApplyTranslation(curGs, MakeWWFixed(orgX), MakeWWFixed(orgY));
     return TRUE;
@@ -2935,8 +2945,7 @@ KeyAt(sword x, sword y, byte *vel)
  *              Spielflaeche (UI-Thread)
  ***********************************************************************/
 
-/* Groesse kommt vom Fenster der Ansicht selbst: Ein VisContent ohne
- * Kinder hat keine verlaessliche eigene Groesse (VI_bounds bleibt leer). */
+/* Groesse der Spielflaeche = Groesse der Ansicht */
 static void
 TakeSize(sword w, sword h)
 {
@@ -2946,16 +2955,18 @@ TakeSize(sword w, sword h)
     }
 }
 
-@method KContentClass, MSG_VIS_DRAW
+@method KPianoClass, MSG_VIS_RECALC_SIZE
 {
-    Rectangle r;
+    return MAKE_SIZE_DWORD(W, H);
+}
 
-    GrGetWinBounds(gstate, &r);
-    TakeSize(r.R_right - r.R_left + 1, r.R_bottom - r.R_top + 1);
-    orgX = 0;
-    orgY = 0;
+@method KPianoClass, MSG_VIS_DRAW
+{
+    orgX = pself->VI_bounds.R_left;
+    orgY = pself->VI_bounds.R_top;
     curGs = gstate;
     GrSaveState(gstate);
+    GrApplyTranslation(gstate, MakeWWFixed(orgX), MakeWWFixed(orgY));
     PaintAll();
     GrRestoreState(gstate);
     curGs = NullHandle;
@@ -2966,26 +2977,35 @@ TakeSize(sword w, sword h)
 /* ganzes Fenster neu zeichnen lassen */
 @method KContentClass, MSG_KL_REDRAW
 {
-    GStateHandle gs = @call self::MSG_VIS_VUP_CREATE_GSTATE();
+    GStateHandle gs = @call KPiano::MSG_VIS_VUP_CREATE_GSTATE();
 
     if (!gs) return;
-    GrInvalRect(gs, 0, 0, W, H);
+    GrInvalRect(gs, 0, 0, W + orgX, H + orgY);
     GrDestroyState(gs);
+}
+
+/* Ansicht geoeffnet / Fenster groesser oder kleiner: Spielflaeche anpassen */
+static void
+NewSize(word w, word h)
+{
+    TakeSize((sword) w, (sword) h);
+    Layout();
+    @call KPiano::MSG_VIS_MARK_INVALID(VOF_GEOMETRY_INVALID | VOF_IMAGE_INVALID,
+                                       VUM_DELAYED_VIA_UI_QUEUE);
 }
 
 @method KContentClass, MSG_META_CONTENT_VIEW_WIN_OPENED
 {
-    @callsuper();
     TakeSize((sword) viewWidth, (sword) viewHeight);
-    Layout();
+    @callsuper();
+    NewSize(viewWidth, viewHeight);
 }
 
-/* Fenster groesser/kleiner: alles neu aufteilen und zeichnen */
 @method KContentClass, MSG_META_CONTENT_VIEW_SIZE_CHANGED
 {
-    @callsuper();
     TakeSize((sword) viewWidth, (sword) viewHeight);
-    Layout();
+    @callsuper();
+    NewSize(viewWidth, viewHeight);
     @send self::MSG_KL_REDRAW();
 }
 
@@ -3021,7 +3041,7 @@ TakeSize(sword w, sword h)
     Flush();
 }
 
-@method KContentClass, MSG_META_START_SELECT
+@method KPianoClass, MSG_META_START_SELECT
 {
     sword x = (sword) xPosition - orgX;
     sword y = (sword) yPosition - orgY;
@@ -3038,7 +3058,7 @@ TakeSize(sword w, sword h)
     @call self::MSG_VIS_GRAB_MOUSE();
 }
 
-@method KContentClass, MSG_META_PTR
+@method KPianoClass, MSG_META_PTR
 {
     sword x = (sword) xPosition - orgX;
     sword y = (sword) yPosition - orgY;
@@ -3056,7 +3076,7 @@ TakeSize(sword w, sword h)
     }
 }
 
-@method KContentClass, MSG_META_END_SELECT
+@method KPianoClass, MSG_META_END_SELECT
 {
     retVal->flags = MRF_PROCESSED;
     if (!mouseDown) return;

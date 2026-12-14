@@ -36,3 +36,4 @@ resource SynthCode    code read-only shared
 resource MidiCode     code read-only shared
 
 export KContentClass
+export KPianoClass

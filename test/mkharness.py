@@ -16,6 +16,7 @@ MOUSE = 'void %s(sword xPosition, sword yPosition, word inputState, MouseReturnP
 KBD = 'void %s(word character, word flags, word state)'
 sig = {
     'MSG_VIS_DRAW': 'void %s(GStateHandle gstate)',
+    'MSG_VIS_RECALC_SIZE': 'dword %s(void)',
     'MSG_KP_NOTE': 'void %s(word note, word vel)',
     'MSG_KP_PEDAL': 'void %s(word on)',
     'MSG_KP_SET_INSTR': 'void %s(word instr)',
@@ -52,6 +53,7 @@ rep = {
     '@call KPrimary::MSG_GEN_DISPLAY_SET_NOT_MAXIMIZED()': 'mockMax = 0',
     '@KContent, 1, MSG_KL_TICK': '0, 1, MSG_KL_TICK',
     '@call self::MSG_VIS_VUP_CREATE_GSTATE()': 'mock_create_gstate()',
+    '@call KPiano::MSG_VIS_VUP_CREATE_GSTATE()': 'mock_create_gstate()',
 }
 for a, b in rep.items():
     s = s.replace(a, b)

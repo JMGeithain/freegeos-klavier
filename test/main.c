@@ -33,7 +33,7 @@ static void snap(const char *name)
     fclose(LOG);
     LOG = fopen(p, "w");
     fprintf(LOG, "SIZE %d %d\n", mockWinW, mockWinH);
-    KContentClass_MSG_VIS_DRAW(1);
+    KPianoClass_MSG_VIS_DRAW(1);
     fclose(LOG);
     LOG = fopen("/dev/null", "w");
 }
@@ -123,9 +123,9 @@ static void key(word ch, word flags)
 static void mouse(int what, int x, int y)
 {
     MouseReturnParams r;
-    if (what == 0) KContentClass_MSG_META_START_SELECT(x, y, 0, &r);
-    else if (what == 1) KContentClass_MSG_META_PTR(x, y, 0, &r);
-    else KContentClass_MSG_META_END_SELECT(x, y, 0, &r);
+    if (what == 0) KPianoClass_MSG_META_START_SELECT(x, y, 0, &r);
+    else if (what == 1) KPianoClass_MSG_META_PTR(x, y, 0, &r);
+    else KPianoClass_MSG_META_END_SELECT(x, y, 0, &r);
 }
 
 /* Mitte der weissen Taste n (Bildschirmpunkte) */
@@ -203,10 +203,9 @@ int main(void)
     LOG = fopen("/dev/null", "w");
     ReadSettings();
     SoundInit();
-    /* erstes Zeichnen, bevor eine Groessenmeldung kam (nur Fenster) */
-    mockWinW = 616; mockWinH = 300;
-    KContentClass_MSG_VIS_DRAW(1);
-    CHECK(W == 616 && H == 300 && kY1 > kY0 + 50, "Groesse aus dem Fenster (%d x %d)", W, H);
+    /* Spielflaeche meldet die Groesse der Ansicht */
+    resize(700, 360);
+    CHECK(KPianoClass_MSG_VIS_RECALC_SIZE() == MAKE_SIZE_DWORD(700, 360), "Groesse der Spielflaeche");
     resize(616, 300);
 
     /* ---- Tonhoehe aller Klaenge (A4), Oktavlage beachtet ---- */
