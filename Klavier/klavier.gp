@@ -32,6 +32,7 @@ resource Content      ui-object
 resource ICONRESOURCE ui-object
 resource StringsUI    lmem read-only shared
 resource DrawCode     code read-only shared
+resource StaffCode    code read-only shared
 resource SynthCode    code read-only shared
 resource MidiCode     code read-only shared
 

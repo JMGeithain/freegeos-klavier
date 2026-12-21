@@ -31,6 +31,12 @@ if sys.argv[1] == 'erzeuge':
     t1.append(mido.Message('note_on', note=48, velocity=70, channel=2, time=0))
     t1.append(mido.Message('note_on', note=48, velocity=0, channel=2, time=200))
     t1.append(mido.Message('control_change', control=64, value=0, channel=2, time=184))
+    t3 = mido.MidiTrack(); mf.tracks.append(t3)
+    t3.append(mido.MetaMessage('track_name', name='Bass   '))
+    t3.append(mido.Message('program_change', program=32, channel=1, time=0))
+    for i, n in enumerate((36, 43, 36, 43, 41, 36)):
+        t3.append(mido.Message('note_on', note=n, velocity=80, channel=1, time=0 if i == 0 else 4))
+        t3.append(mido.Message('note_off', note=n, channel=1, time=380))
     t2 = mido.MidiTrack(); mf.tracks.append(t2)
     for i in range(6):
         t2.append(mido.Message('note_on', note=36, velocity=100, channel=9, time=0 if i == 0 else 300))

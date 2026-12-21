@@ -129,6 +129,7 @@
 #define MODE_IDLE   0
 #define MODE_REC    1
 #define MODE_PLAY   2
+#define MODE_PAUSE  3           /* Wiedergabe angehalten, Stelle bleibt */
 #define MAXEV       7000
 #define EV_STEP     512
 #define EV_ON       0x90
@@ -140,6 +141,11 @@
 /* Bits in sShow: Notenzeile zeigen, Akkord-/Notennamen zeigen. */
 #define SHOW_STAFF  1
 #define SHOW_NAMES  2
+#define SHOW_VOICES 4           /* Stimmen-Uebersicht der MIDI-Kanaele */
+
+/* Stimmen-Uebersicht: Laenge eines Kanalnamens (Spurname aus der
+ * MIDI-Datei, sonst GM-Instrumentname) samt Nullbyte */
+#define CHNAME      22
 
 /* Klangbeschreibung eines Instruments (Werte stehen in instTab in
  * kdata.goh, erzeugt von tools/gen_data.py). att/d1/d2/rel/mo sind
@@ -242,6 +248,7 @@ typedef struct {
     @message void MSG_KL_SONG_LOADED(word instr);
     @message void MSG_KL_KEY(word character, word flags, word state);
     @message void MSG_KL_REDRAW();
+    @message void MSG_KL_ALL_VOICES();
 @endc;
 
 /* Die Spielflaeche selbst: zeichnet, nimmt die Maus und ist so gross wie
@@ -289,6 +296,7 @@ typedef struct {
 @start ICONRESOURCE, data;
 @include "kicon.goh"
 @include "klogo.goh"
+@include "kbutton.goh"
 @end ICONRESOURCE;
 
 /* Alle eigenen Texte als @chunk in einer Datenressource; sie werden
@@ -326,6 +334,34 @@ typedef struct {
 @chunk char StrExists[]   = "Die Datei \"\001\" gibt es schon. Soll sie "
                             "\237berschrieben werden?";
 @chunk char StrRecName[]  = "Aufnahme";
+/* Stimmen-Uebersicht: Hinweis ohne Lied | Wort fuer stumme Stimme */
+@chunk char StrVoices[]   = "Keine MIDI-Datei geladen (Datei > MIDI-Datei \232ffnen)|aus";
+/* Die 128 General-MIDI-Instrumente (Programm 0..127), fuer Kanaele
+ * ohne Spurnamen in der Datei */
+@chunk char StrGM[] =
+    "Fl\237gel|Heller Fl\237gel|E-Fl\237gel|Honky-Tonk|E-Piano 1|E-Piano 2|"
+    "Cembalo|Clavinet|Celesta|Glockenspiel|Spieluhr|Vibraphon|Marimba|"
+    "Xylophon|R\232hrenglocken|Hackbrett|Zugriegelorgel|Perkussive Orgel|"
+    "Rockorgel|Kirchenorgel|Harmonium|Akkordeon|Mundharmonika|Bandoneon|"
+    "Konzertgitarre|Westerngitarre|Jazzgitarre|E-Gitarre|"
+    "E-Gitarre ged\212mpft|Overdrive-Gitarre|Verzerrte Gitarre|"
+    "Gitarren-Flageolett|Akustikbass|E-Bass (Finger)|E-Bass (Plektrum)|"
+    "Bundloser Bass|Slapbass 1|Slapbass 2|Synth-Bass 1|Synth-Bass 2|"
+    "Violine|Viola|Cello|Kontrabass|Tremolo-Streicher|Pizzicato|Harfe|"
+    "Pauken|Streicher|Streicher langsam|Synth-Streicher 1|"
+    "Synth-Streicher 2|Chor Aah|Stimme Ooh|Synth-Stimme|Orchesterschlag|"
+    "Trompete|Posaune|Tuba|Ged\212mpfte Trompete|Horn|Blechbl\212ser|"
+    "Synth-Blech 1|Synth-Blech 2|Sopransaxophon|Altsaxophon|Tenorsaxophon|"
+    "Baritonsaxophon|Oboe|Englischhorn|Fagott|Klarinette|Piccolo|Fl\232te|"
+    "Blockfl\232te|Panfl\232te|Flaschenblasen|Shakuhachi|Pfeifen|Okarina|"
+    "Lead Rechteck|Lead S\212gezahn|Lead Calliope|Lead Chiff|Lead Charang|"
+    "Lead Stimme|Lead Quinten|Lead Bass|Pad Fantasia|Pad warm|Pad Polysynth|"
+    "Pad Chor|Pad Bogen|Pad metallisch|Pad Halo|Pad Sweep|FX Regen|"
+    "FX Soundtrack|FX Kristall|FX Atmosph\212re|FX Helligkeit|FX Kobolde|"
+    "FX Echos|FX Sci-Fi|Sitar|Banjo|Shamisen|Koto|Kalimba|Dudelsack|Fiddle|"
+    "Shanai|Gl\232ckchen|Agogo|Steel Drums|Holzblock|Taiko|Tom|Synth-Drum|"
+    "Becken r\237ckw\212rts|Gitarrenger\212usch|Atemger\212usch|"
+    "Meeresrauschen|Vogelgezwitscher|Telefon|Hubschrauber|Applaus|Schuss";
 
 @end StringsUI;
 
@@ -586,7 +622,7 @@ typedef struct {
  * und Farbmodus. Alles geht an @KContent, weil nur gezeichnet wird. */
 @object GenInteractionClass KViewMenu = {
     GI_visMoniker = 'A', "Ansicht";
-    GI_comp = @KFullTrigger, @KRangeMenu, @KShowGroup, @KLightGroup,
+    GI_comp = @KFullTrigger, @KRangeMenu, @KShowGroup, @KAllVoices, @KLightGroup,
               @KColorGroup;
     GII_visibility = GIV_POPUP;
 }
@@ -594,6 +630,12 @@ typedef struct {
     GI_visMoniker = 'V', "Vollbild ein/aus (F11)";
     GTI_destination = @KContent;
     GTI_actionMsg = MSG_KL_FULLSCREEN;
+}
+/* alle stumm geschalteten Stimmen wieder einschalten */
+@object GenTriggerClass KAllVoices = {
+    GI_visMoniker = 'e', "Alle Stimmen einschalten";
+    GTI_destination = @KContent;
+    GTI_actionMsg = MSG_KL_ALL_VOICES;
 }
 @object GenInteractionClass KRangeMenu = {
     GI_visMoniker = 'T', "Tastatur";
@@ -613,7 +655,7 @@ typedef struct {
 @object GenItemClass KRg88 = { GI_visMoniker = '8', "88 Tasten (Konzertfl\237gel)"; GII_identifier = RG_88; }
 
 @object GenBooleanGroupClass KShowGroup = {
-    GI_comp = @KShowStaff, @KShowNames;
+    GI_comp = @KShowStaff, @KShowNames, @KShowVoices;
     GBGI_selectedBooleans = SHOW_STAFF | SHOW_NAMES;
     GBGI_destination = @KContent;
     GBGI_applyMsg = MSG_KL_SET_SHOW;
@@ -625,6 +667,12 @@ typedef struct {
 @object GenBooleanClass KShowNames = {
     GI_visMoniker = 'k', "Akkord- und Notennamen";
     GBI_identifier = SHOW_NAMES;
+}
+/* Stimmen-Uebersicht: je MIDI-Kanal eine Kachel; Klick schaltet die
+ * Stimme stumm bzw. wieder ein */
+@object GenBooleanClass KShowVoices = {
+    GI_visMoniker = 'S', "Stimmen-\206bersicht (MIDI)";
+    GBI_identifier = SHOW_VOICES;
 }
 @object GenInteractionClass KLightGroup = {
     GI_comp = @KLightList;
@@ -718,18 +766,23 @@ typedef struct {
     GI_visMoniker = 'P', "Pedal";
     GBI_identifier = 1;
 }
+/* Knoepfe mit Bild statt Schrift (Bilder in kbutton.goh, erzeugt von
+ * tools/make_buttons.py). Abspielen zeigt waehrend der Wiedergabe
+ * das Pause-Bild (SetPlayButton tauscht es per
+ * MSG_GEN_REPLACE_VIS_MONIKER_OPTR). Tasten: F5 Abspielen/Pause,
+ * F6 Stopp, F7 Aufnahme. */
 @object GenTriggerClass KRecTrigger = {
-    GI_visMoniker = 'u', "Aufnahme";
+    GI_visMoniker = list { @KRecMoniker };
     GTI_destination = @KContent;
     GTI_actionMsg = MSG_KL_RECORD;
 }
 @object GenTriggerClass KPlayTrigger = {
-    GI_visMoniker = 'b', "Abspielen";
+    GI_visMoniker = list { @KPlayMoniker };
     GTI_destination = @KContent;
     GTI_actionMsg = MSG_KL_PLAY;
 }
 @object GenTriggerClass KStopTrigger = {
-    GI_visMoniker = 'S', "Stopp";
+    GI_visMoniker = list { @KStopMoniker };
     GTI_destination = @KContent;
     GTI_actionMsg = MSG_KL_STOP;
 }
@@ -816,6 +869,16 @@ static word    nEv;
 static word    capEv;
 static char    songName[40];
 static byte    songMode;            /* MODE_..., nur der UI-Thread aendert */
+
+/* Stimmen (MIDI-Kanaele 0..15) des Lieds: chUsed = Bit je Kanal mit
+ * Noten, chProg = erstes GM-Programm des Kanals (0xff = keins),
+ * chName = Spurname aus der Datei (leer = GM-Name zeigen). Schreibt
+ * der Prozess beim Laden bzw. der UI-Thread beim Aufnehmen.
+ * chMute = Bit je stumm geschaltetem Kanal (nur UI-Thread). */
+static word    chUsed;
+static byte    chProg[16];
+static char    chName[16][CHNAME];
+static word    chMute;
 
 /* STR(Chunk) liefert den Textzeiger eines StringsUI-Chunks; gueltig,
  * weil die Ressource beim Start mit MemLock festgehalten wird. */
@@ -1685,6 +1748,10 @@ SongClear(void)
     hSong = NullHandle;
     nEv = 0;
     capEv = 0;
+    /* Kanaele: keiner benutzt, kein Programm, keine Namen */
+    chUsed = 0;
+    memset(chProg, 0xff, sizeof(chProg));
+    memset(chName, 0, sizeof(chName));
 }
 
 /* Ereignis anhaengen (Zeit, Art, Datenbytes); FALSE, wenn das Lied
@@ -1745,6 +1812,9 @@ ParseMidi(byte *prog, Boolean *truncated)
     KEvent *src, *dst, *e;
     MemHandle hOut;
     word   pos[MAXTRK];
+    char   trkName[CHNAME];             /* Name der gerade gelesenen Spur */
+    char   tmpName[CHNAME];
+    byte   ch;
 
     /* Anfangszustand und Kopf pruefen: Kennung MThd, Laenge, Format
      * (0/1/2), Spurzahl und Zeitteilung; Zusatzbytes des Kopfs
@@ -1793,6 +1863,7 @@ ParseMidi(byte *prog, Boolean *truncated)
         trkLeft = len;
         tick = 0;
         run = 0;
+        trkName[0] = 0;
         /* Ereignisse der Spur: Delta-Zeit auf tick addieren, dann
          * Statusbyte. Unter 0x80 gilt der laufende Status weiter
          * (das Byte ist schon das erste Datenbyte), 0x80..0xef ist
@@ -1819,17 +1890,28 @@ ParseMidi(byte *prog, Boolean *truncated)
              * heisst Note aus; Pedal ist Controller 64, ab Wert 64 an.
              * Das erste Programm wird fuer die Klangwahl gemerkt. */
                 type = st & 0xf0;
+                ch = st & 0x0f;                      /* MIDI-Kanal 0..15 */
                 d2 = (type == 0xc0 || type == 0xd0) ? 0 : RdByte();
-                if ((st & 0x0f) == 9) continue;      /* Schlagzeug */
+                if (ch == 9) continue;               /* Schlagzeug */
+                /* Programm je Kanal merken (fuer die Stimmen-
+                 * Uebersicht), das erste ueberhaupt fuer die Klangwahl */
+                if (type == 0xc0) {
+                    if (chProg[ch] == 0xff) chProg[ch] = d1 & 0x7f;
+                    if (*prog == 0xff) *prog = d1;
+                }
                 if (full) continue;
+                /* der Kanal steht in d3 jedes Ereignisses; beim ersten
+                 * Ton eines Kanals bekommt er den Namen der Spur */
                 if (type == 0x90 && d2) {
-                    full = !SongAdd(tick, EV_ON, d1, d2, 0);
+                    if (!(chUsed & (1 << ch))) {
+                        chUsed |= 1 << ch;
+                        if (trkName[0] && !chName[ch][0]) strcpy(chName[ch], trkName);
+                    }
+                    full = !SongAdd(tick, EV_ON, d1, d2, ch);
                 } else if (type == 0x80 || type == 0x90) {
-                    full = !SongAdd(tick, EV_OFF, d1, 0, 0);
+                    full = !SongAdd(tick, EV_OFF, d1, 0, ch);
                 } else if (type == 0xb0 && d1 == 64) {
-                    full = !SongAdd(tick, EV_PEDAL, d2 >= 64, 0, 0);
-                } else if (type == 0xc0 && *prog == 0xff) {
-                    *prog = d1;
+                    full = !SongAdd(tick, EV_PEDAL, d2 >= 64, 0, ch);
                 }
             /* Meta-Ereignis: Typ und Laenge; Tempo (0x51, 3 Bytes)
              * als EV_TEMPO mit in die Liste (nicht bei SMPTE), Spur-
@@ -1847,6 +1929,18 @@ ParseMidi(byte *prog, Boolean *truncated)
                     }
                 } else if (type == 0x2f) {
                     Skip(trkLeft);
+                } else if ((type == 0x03 || type == 0x04) && len < 200) {
+                    /* Spur- bzw. Instrumentname: nur einfache Zeichen
+                     * (ASCII) uebernehmen, Rest ueberspringen */
+                    k = 0;
+                    while (len--) {
+                        d1 = RdByte();
+                        if (d1 >= 0x20 && d1 < 0x7f && k < CHNAME - 1) tmpName[k++] = (char) d1;
+                    }
+                    while (k && tmpName[k - 1] == ' ') k--;   /* Leerzeichen am Ende */
+                    tmpName[k] = 0;
+                    /* Spurname (0x03) geht vor Instrumentname (0x04) */
+                    if (k && (type == 0x03 || !trkName[0])) strcpy(trkName, tmpName);
                 } else {
                     Skip(len);
                 }
@@ -2011,7 +2105,14 @@ WriteMidi(void)
     WrBig(500000UL, 3);                         /* 120 Schlaege je Minute */
     WrVlq(0); WrByte(0xff); WrByte(0x58); WrByte(4);
     WrByte(4); WrByte(2); WrByte(24); WrByte(8); /* 4/4 */
-    WrVlq(0); WrByte(0xc0); WrByte(gmProg[sInstr]);
+    /* Programmwechsel je benutztem Kanal (aufgenommen wird auf Kanal
+     * 1 mit dem gewaehlten Klang; geladene Lieder behalten ihre) */
+    for (i = 0; i < 16; i++) {
+        if (!(chUsed & (1 << i)) && i) continue;
+        WrVlq(0);
+        WrByte((byte) (0xc0 | i));
+        WrByte(chProg[i] != 0xff ? chProg[i] : gmProg[sInstr]);
+    }
     /* Ereignisse mit Delta-Ticks schreiben: Zeit ms mal 24/25 gibt
      * Ticks (0,96 je ms). Note aus bekommt Loese-Anschlag 64, Pedal
      * wird Controller 64 mit 127/0. Block bleibt waehrenddessen
@@ -2022,9 +2123,9 @@ WriteMidi(void)
         WrVlq(tick - last);
         last = tick;
         switch (e[i].st) {
-        case EV_ON:    WrByte(0x90); WrByte(e[i].d1); WrByte(e[i].d2); break;
-        case EV_OFF:   WrByte(0x80); WrByte(e[i].d1); WrByte(64); break;
-        default:       WrByte(0xb0); WrByte(64); WrByte(e[i].d1 ? 127 : 0); break;
+        case EV_ON:    WrByte((byte) (0x90 | (e[i].d3 & 15))); WrByte(e[i].d1); WrByte(e[i].d2); break;
+        case EV_OFF:   WrByte((byte) (0x80 | (e[i].d3 & 15))); WrByte(e[i].d1); WrByte(64); break;
+        default:       WrByte((byte) (0xb0 | (e[i].d3 & 15))); WrByte(64); WrByte(e[i].d1 ? 127 : 0); break;
         }
     }
     SongUnlock();
@@ -2143,7 +2244,7 @@ ReadSettings(void)
     sVelo = (byte) ReadInt("Anschlag", 1, 2);
     sOut = (byte) ReadInt("Ausgabe", OUT_DIGITAL, OUT_SYNTH);
     sRange = (byte) ReadInt("Tastatur", RG_4, RG_88);
-    sShow = (byte) ReadInt("Anzeige", SHOW_STAFF | SHOW_NAMES, 3);
+    sShow = (byte) ReadInt("Anzeige", SHOW_STAFF | SHOW_NAMES, 7);
     sLight = (byte) ReadInt("Leuchtfarbe", LIGHT_SRC, LIGHT_RAIN);
     sKbBase = (byte) ReadInt("Spiellage", 48, 84);
     if (sKbBase < 24 || sKbBase % 12) sKbBase = 48;
@@ -2421,6 +2522,22 @@ static Boolean recStarted;
 static word    playPos;
 static word    shownSec = 0xffff;
 
+/* Stimmen beim Abspielen: songCh = Kanal, der Taste n zuletzt
+ * angeschlagen hat; chOn = wie viele Toene je Kanal gerade klingen
+ * (Lampe in der Kachel); pedMask = Bit je Kanal mit Pedal unten.
+ * voicesDirty: Kacheln neu zeichnen. playBtnPause: der Abspielknopf
+ * zeigt gerade das Pause-Bild. */
+static byte    songCh[128];
+static byte    chOn[16];
+static word    pedMask;
+static Boolean voicesDirty;
+static Boolean playBtnPause;
+
+/* Stimmen-Uebersicht (Layout): Streifen von vY0 mit Hoehe vH unter
+ * dem Deckel, vCols Kacheln je Zeile, jede tileH hoch */
+static sword   vY0, vH, tileH;
+static word    vCols;
+
 /* Je Tonklasse (0 = c .. 11 = h): pcWhite = Nummer der weissen
  * Taste in der Oktave (schwarze Tasten zaehlen wie die weisse
  * davor), pcBlack = 1 bei schwarzer Taste. veloTab = Anschlag der
@@ -2464,12 +2581,19 @@ static const byte veloTab[3] = { 55, 85, 115 };
 #define CL_PLAY     20
 #define CL_BG       21
 #define CL_RAIN     22          /* + Tonklasse 0..11 */
+#define CL_PANEL    34          /* Hintergrund der Stimmen-Uebersicht */
+#define CL_TILE     35          /* Kachel einer klingenden Stimme */
+#define CL_TILEOFF  36          /* Kachel einer stummen Stimme */
+#define CL_TILETXT  37
+#define CL_TILEOFFT 38
+#define CL_CH       39          /* + Kanal % 8: Stimmenfarbe hell */
+#define CL_CHD      47          /* + Kanal % 8: Stimmenfarbe dunkel */
 
 /* Index (16 Farben), R, G, B */
 /* Farbtabelle: je logischer Farbe der Index fuer 16-Farben-Modus
  * und die RGB-Werte fuer Echtfarben. Die konkreten Werte sind
  * Gestaltung; ihre Herkunft steht nicht im Code. */
-static const byte colTab[34][4] = {
+static const byte colTab[55][4] = {
     {  0, 0x1E, 0x1A, 0x18 },   /* Deckel (schwarzer Lack) */
     { 14, 0xE2, 0xBE, 0x62 },   /* Gold */
     {  7, 0xBC, 0xB6, 0xAC },   /* Text auf dem Deckel */
@@ -2497,6 +2621,18 @@ static const byte colTab[34][4] = {
     { 10, 0xBA, 0xE2, 0x44 }, { 10, 0x62, 0xD2, 0x54 }, {  2, 0x3E, 0xBA, 0x92 },
     {  3, 0x40, 0xC2, 0xCA }, { 11, 0x52, 0xAA, 0xF2 }, {  9, 0x64, 0x7A, 0xF2 },
     {  5, 0x9A, 0x62, 0xEA }, { 13, 0xD8, 0x5A, 0xCC }, { 12, 0xF0, 0x62, 0x92 },
+    /* Stimmen-Uebersicht: Streifen, Kachel an/aus, Schrift an/aus */
+    {  8, 0x34, 0x30, 0x2C }, {  7, 0xEC, 0xE8, 0xDE }, {  8, 0x60, 0x5C, 0x56 },
+    {  0, 0x1A, 0x1A, 0x1E }, {  7, 0xA4, 0xA0, 0x98 },
+    /* Stimmenfarben hell (Kanal 1, 9: gruen wie bisher die Wiedergabe;
+     * dann orange, violett, tuerkis, rot, gelb, blauviolett, braun) */
+    { 10, 0x90, 0xE6, 0x7A }, { 14, 0xFF, 0xB8, 0x4A }, { 13, 0xF0, 0x8C, 0xE8 },
+    { 11, 0x7C, 0xE4, 0xF0 }, { 12, 0xFF, 0x8A, 0x8A }, { 14, 0xF4, 0xE0, 0x60 },
+    {  9, 0xB0, 0x9C, 0xFF }, {  7, 0xD8, 0xB0, 0x88 },
+    /* ... und dunkel (schwarze Tasten, Vorderkanten, ruhende Lampe) */
+    {  2, 0x2E, 0x9E, 0x3E }, {  6, 0xD0, 0x70, 0x10 }, {  5, 0xA8, 0x30, 0xA0 },
+    {  3, 0x1A, 0x9A, 0xA8 }, {  4, 0xC0, 0x30, 0x30 }, {  6, 0xB0, 0x96, 0x10 },
+    {  1, 0x60, 0x48, 0xD8 }, {  8, 0x8C, 0x60, 0x38 },
 };
 
 /* Fuellfarbe auf logische Farbe c setzen: RGB oder 16-Farben-Index,
@@ -2656,7 +2792,8 @@ LitColor(byte n, Boolean dark)
 {
     if (sLight == LIGHT_RAIN) return CL_RAIN + n % 12;
     if (keyState[n] & (SRC_MOUSE | SRC_KBD)) return dark ? CL_LIVED : CL_LIVE;
-    return dark ? CL_SONGD : CL_SONG;
+    /* Wiedergabe: Farbe der Stimme (Kanal), die die Taste spielt */
+    return (byte) ((dark ? CL_CHD : CL_CH) + (songCh[n] & 7));
 }
 
 /* Schwarze Taste n zeichnen, falls sie voll sichtbar ist (nicht am
@@ -2833,8 +2970,8 @@ PaintLid(void)
         p = PutField(buf, @StrStatus, 0);
         *p++ = ' ';
         p = PutTime(p, recStarted ? (now - recT0) * 50UL / 3 : 0);
-    } else if (songMode == MODE_PLAY) {
-        p = PutTime(buf, SongMs(now));
+    } else if (songMode == MODE_PLAY || songMode == MODE_PAUSE) {
+        p = PutTime(buf, songMode == MODE_PLAY ? SongMs(now) : playBase);
         *p++ = ' ';
         *p++ = '/';
         *p++ = ' ';
@@ -2860,6 +2997,13 @@ PaintLid(void)
             tri[1].P_x = x + (sword) fs / 6;  tri[1].P_y = lidH / 2;
             tri[2].P_x = x - (sword) fs / 2;  tri[2].P_y = lidH / 2 + (sword) fs / 3;
             GrFillPolygon(curGs, ODD_EVEN, tri, 3);
+        } else if (songMode == MODE_PAUSE) {
+            /* zwei Balken */
+            GArea(CL_LIDTXT);
+            GrFillRect(curGs, x - (sword) fs / 2, lidH / 2 - (sword) fs / 3,
+                       x - (sword) fs / 2 + (sword) fs / 5 + 1, lidH / 2 + (sword) fs / 3);
+            GrFillRect(curGs, x - (sword) fs / 6, lidH / 2 - (sword) fs / 3,
+                       x - (sword) fs / 6 + (sword) fs / 5 + 1, lidH / 2 + (sword) fs / 3);
         }
         x -= (sword) fs;
     }
@@ -2874,6 +3018,10 @@ PaintLid(void)
 }
 
 /* ---- Notenzeile ---- */
+
+/* Die Notenzeile (Schluessel, Notenkoepfe, Akkordnamen) liegt in
+ * einem eigenen Code-Abschnitt, damit DrawCode nicht zu gross wird. */
+#pragma code_seg("StaffCode")
 
 /* Puffer fuer die umgerechneten Schluessel-Umrisspunkte (hoechstens
  * 130; clefG hat 121, clefF 77 Punkte aus kdata.goh). */
@@ -3165,6 +3313,8 @@ PaintStaff(void)
     }
 }
 
+#pragma code_seg("DrawCode")
+
 /* ---- Aufteilung der Flaeche ---- */
 
 /* Aufteilung der Spielflaeche aus W/H, sRange und sShow berechnen:
@@ -3208,15 +3358,33 @@ Layout(void)
     lidH = H / 13;
     if (lidH < 16) lidH = 16;
     if (lidH > 40) lidH = 40;
+    /* Stimmen-Uebersicht unter dem Deckel: Kacheln von mindestens
+     * 150 Punkten Breite, so viele Zeilen wie noetig; ohne Lied eine
+     * Zeile fuer den Hinweis */
+    vY0 = lidH;
+    vH = 0;
+    if (sShow & SHOW_VOICES) {
+        word n = 0, i, rows;
+        for (i = 0; i < 16; i++) if (chUsed & (1 << i)) n++;
+        if (!n) n = 1;
+        tileH = H / 20 + 6;
+        if (tileH < 18) tileH = 18;
+        if (tileH > 30) tileH = 30;
+        vCols = (word) (W / 150);
+        if (vCols < 1) vCols = 1;
+        if (vCols > n) vCols = n;
+        rows = (n + vCols - 1) / vCols;
+        vH = (sword) rows * tileH + 4;
+    }
     stH = 0;
     sp = 0;
     if (sShow & SHOW_STAFF) {
-        stH = Pct(H - lidH, 42);
+        stH = Pct(H - lidH - vH, 42);
         sp = stH / 20;
         if (sp < 3) stH = sp = 0;
     }
-    stY0 = lidH;
-    stY1 = lidH + stH;
+    stY0 = lidH + vH;
+    stY1 = stY0 + stH;
     /* zwei Systeme mit vier Linienabstaenden Luecke, Platz fuer Hilfslinien */
     yTre = stY0 + stH / 2 - 2 * sp;
     yBas = stY0 + stH / 2 + 2 * sp;
@@ -3237,6 +3405,111 @@ Layout(void)
     bH = Pct(kY1 - kY0, 63);
 }
 
+/* Name einer Stimme nach buf: "Kanalnummer Name" - Spurname aus der
+ * Datei, sonst das GM-Instrument des Kanals, sonst nur die Nummer */
+static char *
+VoiceLabel(char *buf, word ch)
+{
+    char *p = PutNum(buf, ch + 1, 1);
+
+    *p++ = ' ';
+    if (chName[ch][0]) {
+        strcpy(p, chName[ch]);
+        p += strlen(p);
+    } else if (chProg[ch] != 0xff) {
+        p = PutField(p, @StrGM, chProg[ch]);
+    } else {
+        p = PutField(p, @StrGM, 0);
+    }
+    *p = 0;
+    return p;
+}
+
+/* Lage der Kachel Nummer k (0 = erster benutzter Kanal) */
+static void
+TileRect(word k, sword *x0, sword *y0, sword *x1, sword *y1)
+{
+    sword tw = (W - 4) / (sword) vCols;
+
+    *x0 = 2 + (sword) (k % vCols) * tw + 2;
+    *x1 = *x0 + tw - 4;
+    *y0 = vY0 + 2 + (sword) (k / vCols) * tileH + 1;
+    *y1 = *y0 + tileH - 3;
+}
+
+/* Stimmen-Uebersicht: je benutztem Kanal eine Kachel mit Lampe in der
+ * Stimmenfarbe (hell = klingt gerade), Name, bei stummer Stimme grau
+ * und durchgestrichen mit "aus". Ohne Lied ein Hinweis. */
+static void
+PaintVoices(void)
+{
+    sword x0, y0, x1, y1, r, fs, tx;
+    word  ch, k = 0, len, w;
+    char  buf[48], *p;
+    Boolean off;
+
+    if (!vH) return;
+    GArea(CL_PANEL);
+    GrFillRect(curGs, 0, vY0, W, vY0 + vH);
+    fs = tileH * 55 / 100;
+    if (fs < 9) fs = 9;
+    Font((word) fs, FALSE);
+    if (!chUsed) {
+        GText(CL_TILEOFFT);
+        p = PutField(buf, @StrVoices, 0);
+        GrDrawText(curGs, 8, vY0 + (vH - fs) / 2 - 1, buf, (word) (p - buf));
+        return;
+    }
+    for (ch = 0; ch < 16; ch++) {
+        if (!(chUsed & (1 << ch))) continue;
+        TileRect(k++, &x0, &y0, &x1, &y1);
+        off = (chMute & (1 << ch)) != 0;
+        GArea(off ? CL_TILEOFF : CL_TILE);
+        GrFillRect(curGs, x0, y0, x1, y1);
+        /* Lampe */
+        r = (y1 - y0) / 2 - 2;
+        if (r < 3) r = 3;
+        GArea(off ? CL_TILEOFF : (byte) ((chOn[ch] ? CL_CH : CL_CHD) + (ch & 7)));
+        GrFillEllipse(curGs, x0 + 4, (y0 + y1) / 2 - r, x0 + 4 + 2 * r, (y0 + y1) / 2 + r);
+        GLine(off ? CL_TILEOFFT : CL_INK);
+        GrDrawEllipse(curGs, x0 + 4, (y0 + y1) / 2 - r, x0 + 4 + 2 * r, (y0 + y1) / 2 + r);
+        /* Name, bei Bedarf gekuerzt; stumm: "aus" anhaengen */
+        p = VoiceLabel(buf, ch);
+        if (off) {
+            *p++ = ' ';
+            *p++ = '-';
+            *p++ = ' ';
+            p = PutField(p, @StrVoices, 1);
+        }
+        len = (word) (p - buf);
+        tx = x0 + 2 * r + 10;
+        while (len && (sword) GrTextWidth(curGs, buf, len) > x1 - tx - 3) len--;
+        GText(off ? CL_TILEOFFT : CL_TILETXT);
+        GrDrawText(curGs, tx, (y0 + y1 - fs) / 2 - 1, buf, len);
+        if (off && len) {
+            w = GrTextWidth(curGs, buf, len);
+            GLine(CL_TILEOFFT);
+            GrDrawLine(curGs, tx, (y0 + y1) / 2, tx + (sword) w, (y0 + y1) / 2);
+        }
+    }
+}
+
+/* Kanal der Kachel an (x, y) in der Stimmen-Uebersicht, sonst 0xff */
+static byte
+VoiceAt(sword x, sword y)
+{
+    sword x0, y0, x1, y1;
+    word  ch, k = 0;
+
+    if (!vH || y < vY0 || y >= vY0 + vH) return 0xff;
+    for (ch = 0; ch < 16; ch++) {
+        if (!(chUsed & (1 << ch))) continue;
+        TileRect(k++, &x0, &y0, &x1, &y1);
+        if (x >= x0 && x <= x1 && y >= y0 && y <= y1) return (byte) ch;
+    }
+    return 0xff;
+}
+
 /* Ganze Spielflaeche zeichnen: Layout, Deckel, Notenzeile, Filz,
  * Tastatur und der schmale Hintergrundstreifen ganz unten. */
 static void
@@ -3244,6 +3517,7 @@ PaintAll(void)
 {
     Layout();
     PaintLid();
+    PaintVoices();
     PaintStaff();
     PaintFelt();
     PaintKeys();
@@ -3305,16 +3579,18 @@ Flush(void)
     Boolean any = FALSE;
 
     for (i = 0; i < 16; i++) if (dirty[i]) any = TRUE;
-    if (!any && !staffDirty) return;
+    if (!any && !staffDirty && !voicesDirty) return;
     if (BeginDirect()) {
         for (i = lo; i <= hi; i++) {
             if (dirty[i >> 3] & (1 << (i & 7))) PaintKey((byte) i);
         }
         if (staffDirty) PaintStaff();
+        if (voicesDirty) PaintVoices();
         EndDirect();
     }
     memset(dirty, 0, sizeof(dirty));
     staffDirty = FALSE;
+    voicesDirty = FALSE;
 }
 
 #pragma code_seg()
@@ -3399,6 +3675,85 @@ UpdatePedal(Boolean live)
     RedrawLid();
 }
 
+/* Ton der Wiedergabe an (Kanal ch): Taste merkt sich den Kanal,
+ * die Lampe der Stimme geht an. Stumme Stimmen spielen nicht. */
+static void
+SongNoteOn(byte n, byte vel, byte ch)
+{
+    if (chMute & (1 << ch)) return;
+    if (keyState[n] & SRC_SONG) {
+        if (chOn[songCh[n]] && !--chOn[songCh[n]]) voicesDirty = TRUE;
+    }
+    songCh[n] = ch;
+    if (!chOn[ch]++) voicesDirty = TRUE;
+    NoteSet(n, SRC_SONG, vel);
+}
+
+/* Ton der Wiedergabe aus - nur, wenn dieselbe Stimme ihn angeschlagen
+ * hat (sonst wuerde eine andere Stimme mit gleichem Ton abgeschnitten) */
+static void
+SongNoteOff(byte n, byte ch)
+{
+    if (!(keyState[n] & SRC_SONG) || songCh[n] != ch) return;
+    if (chOn[ch] && !--chOn[ch]) voicesDirty = TRUE;
+    NoteClr(n, SRC_SONG);
+}
+
+/* Pedal der Wiedergabe je Kanal; unten, sobald eine nicht stumme
+ * Stimme es tritt */
+static void
+SongPedal(byte on, byte ch)
+{
+    if (on) pedMask |= 1 << ch;
+    else pedMask &= ~(1 << ch);
+    pedSong = (pedMask & ~chMute) ? 1 : 0;
+    UpdatePedal(FALSE);
+}
+
+/* Alle Toene der Wiedergabe los, Lampen und Pedal-Bits zuruecksetzen */
+static void
+SongSilence(void)
+{
+    word n;
+
+    for (n = 0; n < 128; n++) if (keyState[n] & SRC_SONG) NoteClr((byte) n, SRC_SONG);
+    memset(chOn, 0, sizeof(chOn));
+    pedMask = 0;
+    pedSong = 0;
+    UpdatePedal(FALSE);
+    voicesDirty = TRUE;
+}
+
+/* Stimme ch stumm schalten bzw. wieder einschalten (Klick auf die
+ * Kachel). Beim Stummschalten verklingen ihre Toene sofort. */
+static void
+ToggleVoice(byte ch)
+{
+    word n;
+
+    chMute ^= 1 << ch;
+    if (chMute & (1 << ch)) {
+        for (n = 0; n < 128; n++) {
+            if ((keyState[n] & SRC_SONG) && songCh[n] == ch) NoteClr((byte) n, SRC_SONG);
+        }
+        chOn[ch] = 0;
+    }
+    pedSong = (pedMask & ~chMute) ? 1 : 0;
+    UpdatePedal(FALSE);
+    voicesDirty = TRUE;
+    Flush();
+}
+
+/* Bild des Abspielknopfs: Pause waehrend der Wiedergabe, sonst Dreieck */
+static void
+SetPlayButton(Boolean pause)
+{
+    if (pause == playBtnPause) return;
+    playBtnPause = pause;
+    @call KPlayTrigger::MSG_GEN_REPLACE_VIS_MONIKER_OPTR(
+        pause ? @KPauseMoniker : @KPlayMoniker, VUM_DELAYED_VIA_UI_QUEUE);
+}
+
 /* alle gespielten Toene einer Herkunft los */
 /* Alle Toene einer Herkunft (oder mehrerer Bits) loslassen. */
 static void
@@ -3445,7 +3800,12 @@ StopRecord(void)
     if (pedKey || pedBox) RecEvent(EV_PEDAL, 0, 0);
     songMode = MODE_IDLE;
     StopTimer();
-    if (!nEv) songName[0] = 0;
+    if (!nEv) {
+        songName[0] = 0;
+        chUsed = 0;
+        voicesDirty = TRUE;
+        Flush();
+    }
     RedrawLid();
 }
 
@@ -3454,13 +3814,53 @@ StopRecord(void)
 static void
 StopPlay(void)
 {
-    if (songMode != MODE_PLAY) return;
+    if (songMode != MODE_PLAY && songMode != MODE_PAUSE) return;
     songMode = MODE_IDLE;
     StopTimer();
-    ReleaseAll(SRC_SONG);
-    pedSong = 0;
-    UpdatePedal(FALSE);
+    SongSilence();
     Flush();
+    SetPlayButton(FALSE);
+    RedrawLid();
+}
+
+/* Wiedergabe anhalten: Liedzeit merken (playBase), Toene los. Mit
+ * ResumePlay geht es an derselben Stelle weiter. */
+static void
+PausePlay(void)
+{
+    if (songMode != MODE_PLAY) return;
+    playBase = SongMs(TimerGetCount());
+    songMode = MODE_PAUSE;
+    StopTimer();
+    SongSilence();
+    Flush();
+    SetPlayButton(FALSE);
+    RedrawLid();
+}
+
+static void
+ResumePlay(void);
+static void
+StartPlay(void);
+
+/* Abspielen-Knopf bzw. F5: von vorn spielen, waehrend der Wiedergabe
+ * anhalten, angehalten an derselben Stelle weiterspielen */
+static void
+PlayPause(void)
+{
+    if (songMode == MODE_PLAY) PausePlay();
+    else if (songMode == MODE_PAUSE) ResumePlay();
+    else StartPlay();
+}
+
+static void
+ResumePlay(void)
+{
+    if (songMode != MODE_PAUSE) return;
+    playT0 = TimerGetCount();
+    songMode = MODE_PLAY;
+    StartTimer();
+    SetPlayButton(TRUE);
     RedrawLid();
 }
 
@@ -3491,6 +3891,7 @@ StartPlay(void)
     shownSec = 0xffff;
     songMode = MODE_PLAY;
     StartTimer();
+    SetPlayButton(TRUE);
     RedrawLid();
 }
 
@@ -3506,6 +3907,10 @@ StartRecord(void)
     }
     StopAll();
     SongClear();
+    chMute = 0;
+    chUsed = 1;                         /* aufgenommen wird auf Kanal 1 */
+    chProg[0] = gmProg[sInstr];
+    voicesDirty = TRUE;
     strcpy(songName, STR(@StrRecName));
     recStarted = FALSE;
     shownSec = 0xffff;
@@ -3550,14 +3955,13 @@ SeqTick(void)
     while (playPos < nEv && e[playPos].t <= ms) {
         switch (e[playPos].st) {
         case EV_ON:
-            NoteSet(e[playPos].d1, SRC_SONG, e[playPos].d2);
+            SongNoteOn(e[playPos].d1, e[playPos].d2, e[playPos].d3 & 15);
             break;
         case EV_OFF:
-            NoteClr(e[playPos].d1, SRC_SONG);
+            SongNoteOff(e[playPos].d1, e[playPos].d3 & 15);
             break;
         case EV_PEDAL:
-            pedSong = e[playPos].d1;
-            UpdatePedal(FALSE);
+            SongPedal(e[playPos].d1, e[playPos].d3 & 15);
             break;
         }
         playPos++;
@@ -3699,6 +4103,15 @@ HandleKey(word character, word flags)
             return TRUE;
         case VC_F11:
             Fullscreen();
+            return TRUE;
+        case VC_F5:                     /* Abspielen / Pause */
+            PlayPause();
+            return TRUE;
+        case VC_F6:                     /* Stopp */
+            StopAll();
+            return TRUE;
+        case VC_F7:                     /* Aufnahme ein/aus */
+            StartRecord();
             return TRUE;
         }
         return FALSE;
@@ -3903,6 +4316,12 @@ NewSize(word w, word h)
 
     retVal->flags = MRF_PROCESSED;
     @send KView::MSG_META_GRAB_FOCUS_EXCL();
+    /* Klick auf eine Kachel der Stimmen-Uebersicht: Stimme aus/an */
+    n = VoiceAt(x, y);
+    if (n != 0xff) {
+        ToggleVoice(n);
+        return;
+    }
     n = KeyAt(x, y, &vel);
     if (n == NO_NOTE) return;
     mouseNote = n;
@@ -4024,9 +4443,21 @@ NewSize(word w, word h)
 }
 
 /* Abspielen-Knopf: Lied von vorn wiedergeben. */
+/* Abspielen-Knopf: von vorn spielen, waehrend der Wiedergabe
+ * anhalten, angehalten weiterspielen */
 @method KContentClass, MSG_KL_PLAY
 {
-    StartPlay();
+    PlayPause();
+}
+
+/* Ansicht > Alle Stimmen einschalten */
+@method KContentClass, MSG_KL_ALL_VOICES
+{
+    chMute = 0;
+    pedSong = pedMask ? 1 : 0;
+    UpdatePedal(FALSE);
+    voicesDirty = TRUE;
+    Flush();
 }
 
 /* Stopp-Knopf: Aufnahme/Wiedergabe beenden. */
@@ -4053,6 +4484,10 @@ NewSize(word w, word h)
  * nur den Deckel auffrischen. */
 @method KContentClass, MSG_KL_SONG_LOADED
 {
+    /* neue Datei: alle Stimmen an, Uebersicht neu aufteilen */
+    chMute = 0;
+    Layout();
+    @send self::MSG_KL_REDRAW();
     if (instr < NINSTR) SelectInstrument(instr);
     RedrawLid();
     if (instr != 0xffff) StartPlay();

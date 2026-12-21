@@ -442,6 +442,7 @@ int main(void)
     KContentClass_MSG_KL_STOP();
     CHECK(songMode == MODE_IDLE, "Aufnahme aus");
     printf("Aufnahme: %d Ereignisse\n", nEv);
+    CHECK(chUsed == 1 && chProg[0] == 0, "Aufnahme auf Kanal 1 (%04x)", chUsed);
     CHECK(nEv == 8, "8 Ereignisse (%d)", nEv);
     mouse(2, whiteMid(72), kY1 - 8);
     CHECK(nEv == 8, "nach Stopp nichts mehr aufnehmen");
@@ -479,6 +480,11 @@ int main(void)
     capN = 0;
     run(20);
     CHECK(keyState[52] == SRC_SONG, "Wiedergabe: e klingt");
+    key(VC_F5 | (CS_CONTROL << 8), CF_FIRST_PRESS);
+    CHECK(songMode == MODE_PAUSE, "F5 = Pause");
+    key(VC_F5 | (CS_CONTROL << 8), CF_FIRST_PRESS);
+    CHECK(songMode == MODE_PLAY, "F5 = weiter");
+    run(2);
     snap("wiedergabe");
     run(60);
     CHECK(pedSent, "Wiedergabe: Pedal");
@@ -514,6 +520,7 @@ int main(void)
     }
     /* Tempo 50 % */
     KContentClass_MSG_KL_SET_TEMPO(MakeWWFixed(50));
+    KContentClass_MSG_KL_STOP();                /* Abspielen = von vorn */
     KContentClass_MSG_KL_PLAY();
     run(50);                                    /* 0,83 s bei halbem Tempo = 417 ms */
     CHECK(keyState[60], "halbes Tempo: c' klingt noch");
@@ -533,6 +540,67 @@ int main(void)
             strcpy(mockSelName, "MIDO.MID");
             KProcessClass_MSG_KP_OPEN_MIDI();
             CHECK(sInstr == 2, "MIDO: Programm 6 -> Cembalo (%d)", sInstr);
+            /* Stimmen: Kanal 3 (Cembalo, ohne Spurnamen) und Kanal 2 (Bass) */
+            printf("MIDO: Kanaele %04x, Namen '%s' '%s', Programme %d %d\n", chUsed,
+                   chName[1], chName[2], chProg[1], chProg[2]);
+            CHECK(chUsed == 0x0006, "MIDO: Kanaele 2 und 3 (%04x)", chUsed);
+            CHECK(strcmp(chName[1], "Bass") == 0 && chProg[1] == 32, "MIDO: Bass");
+            CHECK(chName[2][0] == 0 && chProg[2] == 6, "MIDO: Kanal 3 ohne Namen, Cembalo");
+            {
+                char lb[48];
+                VoiceLabel(lb, 2);
+                CHECK(strcmp(lb, "3 Cembalo") == 0, "Kachelname '%s'", lb);
+                VoiceLabel(lb, 1);
+                CHECK(strcmp(lb, "2 Bass") == 0, "Kachelname '%s'", lb);
+            }
+            /* Uebersicht einblenden, Wiedergabe laeuft */
+            KContentClass_MSG_KL_SET_SHOW(SHOW_STAFF | SHOW_NAMES | SHOW_VOICES);
+            run(20);
+            CHECK(chOn[1] == 1 && chOn[2] == 1, "beide Stimmen klingen (%d %d)", chOn[1], chOn[2]);
+            CHECK(songCh[36] == 1 && songCh[60] == 2, "Tasten kennen ihre Stimme");
+            CHECK(LitColor(36, FALSE) == CL_CH + 1 && LitColor(60, FALSE) == CL_CH + 2, "Stimmenfarben");
+            snap("stimmen");
+            /* Klick auf die Kachel "2 Bass" (erste Kachel) schaltet sie stumm */
+            {
+                sword x0, y0, x1, y1;
+                TileRect(0, &x0, &y0, &x1, &y1);
+                mouse(0, (x0 + x1) / 2, (y0 + y1) / 2);
+                mouse(2, (x0 + x1) / 2, (y0 + y1) / 2);
+            }
+            CHECK(chMute == 0x0002 && !keyState[36], "Bass stumm, Ton aus");
+            CHECK(keyState[60] || keyState[64], "Cembalo spielt weiter");
+            run(100);
+            for (i = 30; i < 48; i++) CHECK(!keyState[i], "stummer Bass spielt Taste %d", i);
+            snap("stimmen-bass-aus");
+            /* Pause und weiter */
+            KContentClass_MSG_KL_PLAY();
+            CHECK(songMode == MODE_PAUSE, "Pause");
+            for (i = 0; i < 128; i++) CHECK(!keyState[i], "Pause: Taste %d haengt", i);
+            k = playPos;
+            run(120);
+            CHECK(playPos == k && playBtnPause == FALSE, "in der Pause steht alles");
+            snap("pause");
+            KContentClass_MSG_KL_PLAY();
+            CHECK(songMode == MODE_PLAY && playBtnPause, "weiter");
+            run(40);
+            CHECK(playPos > k, "spielt weiter ab der Stelle");
+            /* Alle Stimmen einschalten */
+            KContentClass_MSG_KL_ALL_VOICES();
+            CHECK(chMute == 0, "alle Stimmen an");
+            /* gespeichert werden die Kanaele mit */
+            KContentClass_MSG_KL_STOP();
+            CHECK(songMode == MODE_IDLE && !playBtnPause, "Stopp");
+            remove("out/KANAL.MID");
+            strcpy(mockSaveName, "KANAL.MID");
+            KProcessClass_MSG_KP_SAVE_MIDI();
+            strcpy(mockSelName, "KANAL.MID");
+            KProcessClass_MSG_KP_OPEN_MIDI();
+            CHECK(chUsed == 0x0006 && chProg[1] == 32 && chProg[2] == 6,
+                  "KANAL.MID: Kanaele und Programme (%04x %d %d)", chUsed, chProg[1], chProg[2]);
+            KContentClass_MSG_KL_SET_SHOW(SHOW_STAFF | SHOW_NAMES);
+            KContentClass_MSG_KL_STOP();
+            strcpy(mockSelName, "MIDO.MID");
+            KProcessClass_MSG_KP_OPEN_MIDI();
             KContentClass_MSG_KL_STOP();
             o = fopen("out/mido_events.txt", "w");
             {

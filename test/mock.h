@@ -41,6 +41,9 @@ typedef struct { word flags; } MouseReturnParams;
 #define VC_DOWN 0x91
 #define VC_F1 0x80
 #define VC_F11 0x8a
+#define VC_F5 0x84
+#define VC_F6 0x85
+#define VC_F7 0x86
 #define VC_ESCAPE 0x9b
 #define HT_NORMAL_HELP 0
 #define TIMER_EVENT_ONE_SHOT 4

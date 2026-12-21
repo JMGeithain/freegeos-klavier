@@ -16,6 +16,7 @@ klingen, und wie der Akkord hei·t.
   - KlÑnge (Seite KLAENGE)
   - Notenzeile (Seite NOTEN)
   - Aufnehmen und MIDI-Dateien (Seite MIDI)
+  - Stimmen einer MIDI-Datei (Seite STIMMEN)
   - Ansicht und Vollbild (Seite ANSICHT)
 
 --------------------------------------------------------------------
@@ -77,8 +78,14 @@ ausschalten - dann wird die Tastatur grî·er.
 --------------------------------------------------------------------
 Seite MIDI: Aufnehmen und MIDI-Dateien
 --------------------------------------------------------------------
-Aufnehmen: "Aufnahme" anklicken und spielen. Oben rechts lÑuft die Zeit
-mit. "Stopp" beendet die Aufnahme. "Abspielen" spielt sie vor.
+Die drei Bildknîpfe in der Bedienleiste: roter Punkt = Aufnahme,
+Dreieck = Abspielen (wÑhrend der Wiedergabe zeigt er zwei Balken =
+Pause; ein weiterer Klick spielt an derselben Stelle weiter), Quadrat =
+Stopp (zurÅck zum Anfang). Tasten: F5 Abspielen/Pause, F6 Stopp,
+F7 Aufnahme.
+
+Aufnehmen: Den roten Punkt anklicken und spielen. Oben rechts lÑuft die
+Zeit mit. Stopp beendet die Aufnahme, das Dreieck spielt sie vor.
 
 Speichern: Datei, "Aufnahme als MIDI-Datei speichern". Ordner wÑhlen,
 Namen eingeben (hîchstens 8 Zeichen, .MID wird angehÑngt). Die Datei
@@ -88,6 +95,20 @@ lÑsst sich in jedem Notenprogramm îffnen.
 die Tasten leuchten dabei grÅn. Steht in der Datei ein Instrument, wÑhlt
 Klavier den passenden Klang. Mit "Tempo %" spielen Sie langsamer (zum
 Mitlesen und öben) oder schneller.
+
+--------------------------------------------------------------------
+Seite STIMMEN: Stimmen einer MIDI-Datei
+--------------------------------------------------------------------
+Ansicht, "Stimmen-öbersicht (MIDI)" zeigt unter dem Deckel fÅr jede
+Stimme (jeden MIDI-Kanal) der Datei eine Kachel: eine Lampe in der
+Farbe der Stimme, die leuchtet, solange die Stimme spielt, dazu ihr
+Name aus der Datei oder ihr Instrument.
+
+Klicken Sie auf eine Kachel, um die Stimme stumm zu schalten - etwa um
+die rechte Hand selbst zu Åben. Ein zweiter Klick schaltet sie wieder
+ein. Ansicht, "Alle Stimmen einschalten" schaltet alle wieder ein.
+
+Beim Abspielen leuchten Tasten und Noten in der Farbe ihrer Stimme.
 
 --------------------------------------------------------------------
 Seite ANSICHT: Ansicht und Vollbild

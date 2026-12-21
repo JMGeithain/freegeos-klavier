@@ -25,11 +25,15 @@ BEDIENUNG
   Pfeil links/rechts  Computertastatur eine Oktave tiefer/h”her
   Pfeil hoch/runter   voriger/n„chster Klang
   Esc            alles aus
+  F5             Abspielen / Pause
+  F6             Stopp
+  F7             Aufnahme
   F11            Vollbild ein/aus
   F1             Hilfe
 
 BEDIENLEISTE
-  Klang, Pedal, Aufnahme, Abspielen, Stopp, Tempo % (25 bis 200)
+  Klang, Pedal, Bildkn”pfe Aufnahme (roter Punkt), Abspielen/Pause
+  (Dreieck bzw. zwei Balken), Stopp (Quadrat), Tempo % (25 bis 200)
 
 MENšS
   Datei     MIDI-Datei ”ffnen (spielt gleich ab), Aufnahme als
@@ -37,8 +41,15 @@ MENšS
   Klang     Hall (ohne, Zimmer, Saal, Kirche), Lautst„rke, Anschlag der
             Computertastatur, Soundkarte oder FM-Synthesizer
   Ansicht   Vollbild, Tastatur (2/3/4/5 Oktaven, 88 Tasten),
-            Notenzeile, Akkord- und Notennamen, Leuchtfarbe (blau/grn
+            Notenzeile, Akkord- und Notennamen, Stimmen-šbersicht,
+            Alle Stimmen einschalten, Leuchtfarbe (blau/grn
             oder Regenbogen), 16 Farben / Echtfarben
+
+STIMMEN-šBERSICHT
+  Ansicht > Stimmen-šbersicht (MIDI): je MIDI-Kanal eine Kachel mit
+  Lampe, Nummer und Spur- oder Instrumentname. Klick auf die Kachel
+  schaltet die Stimme stumm bzw. wieder ein. Tasten und Noten leuchten
+  in der Farbe ihrer Stimme.
 
 MIDI
   Speichern: Format 0, 480 Ticks je Viertel, 120 Schl„ge je Minute,

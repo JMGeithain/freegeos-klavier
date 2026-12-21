@@ -51,8 +51,14 @@ heller; Orgel und Cembalo kennen – wie die echten – keine Anschlagsdynamik.
 | **Esc** | alles aus (auch Aufnahme/Wiedergabe) |
 | **F11** | Vollbild ein/aus · **F1** Hilfe |
 
-**Bedienleiste:** *Klang*, *Pedal*, *Aufnahme*, *Abspielen*, *Stopp*,
-*Tempo %* (25–200 % für die Wiedergabe, auch während sie läuft).
+**Bedienleiste:** *Klang*, *Pedal*, dann drei Bildknöpfe – Aufnahme
+(roter Punkt), Abspielen/Pause (Dreieck; während der Wiedergabe zwei
+Balken, ein Klick hält an, der nächste spielt an derselben Stelle weiter)
+und Stopp (Quadrat, zurück zum Anfang) – und *Tempo %* (25–200 % für die
+Wiedergabe, auch während sie läuft). Tasten: **F5** Abspielen/Pause,
+**F6** Stopp, **F7** Aufnahme.
+
+![Knöpfe](icon/knoepfe.png)
 
 **Menü Datei:** *MIDI-Datei öffnen …* (startet gleich die Wiedergabe; ein
 Programmwechsel in der Datei wählt den passenden Klang), *Aufnahme als
@@ -60,7 +66,8 @@ MIDI-Datei speichern …*, *Info über Klavier*.
 **Klang:** Hall (ohne, Zimmer, Saal, Kirche), Lautstärke, Anschlag der
 Computertastatur (weich, mittel, kräftig), Soundkarte oder FM-Synthesizer.
 **Ansicht:** Vollbild, Tastatur (2, 3, 4, 5 Oktaven oder alle 88 Tasten),
-Notenzeile, Akkord- und Notennamen, Leuchtfarbe (blau, Wiedergabe grün –
+Notenzeile, Akkord- und Notennamen, Stimmen-Übersicht, *Alle Stimmen
+einschalten*, Leuchtfarbe (blau, Wiedergabe grün –
 oder Regenbogen: jeder Ton seine Farbe), 16 Farben oder Echtfarben.
 
 ## Notenzeile
@@ -73,12 +80,27 @@ mit Umkehrung wie *C-Dur/E*), bei zwei Tönen das Intervall, bei einem Ton
 sein Name und die Frequenz – darunter alle Notennamen in deutscher
 Schreibweise (c, cis, … h; C, c, c′, c″ …).
 
+## Stimmen-Übersicht
+
+*Ansicht → Stimmen-Übersicht (MIDI)* blendet unter dem Deckel je MIDI-Kanal
+des Lieds eine Kachel ein: eine Lampe in der Farbe der Stimme (hell, solange
+die Stimme gerade spielt), die Kanalnummer und der Name – der Spurname aus
+der Datei, sonst das General-MIDI-Instrument (deutsch, z. B. „3 Cembalo“).
+Ein **Klick auf die Kachel schaltet die Stimme stumm** (grau, durchgestrichen,
+„aus“), ein zweiter wieder ein; *Alle Stimmen einschalten* hebt alle auf.
+Bei der Wiedergabe leuchten Tasten und Notenköpfe in der Farbe ihrer Stimme
+(Kanal 1 grün, dann orange, violett, türkis, rot, gelb, blauviolett, braun).
+Gespielt werden alle Stimmen mit dem gewählten Klang; das Schlagzeug
+(Kanal 10) bleibt weg.
+
+![Stimmen-Übersicht](bilder/stimmen.png)
+
 ## MIDI
 
 - **Aufnahme** nimmt Maus, Computertastatur und Pedal auf (Anschlag
   eingeschlossen); die Stille vor dem ersten Ton fällt weg.
 - **Speichern** schreibt eine Standard-MIDI-Datei, Format 0, 480 Ticks je
-  Viertel, 120 Schläge je Minute, mit dem passenden GM-Programm – lesbar in
+  Viertel, 120 Schläge je Minute, mit den Kanälen und GM-Programmen – lesbar in
   jedem Notenprogramm und Sequencer. Dateiname 8.3, `.MID` wird angehängt.
 - **Öffnen** liest Format 0 und 1 (alle Spuren zusammengeführt) mit
   Tempowechseln und SMPTE-Zeit; Schlagzeug (Kanal 10) wird ausgelassen,
@@ -105,7 +127,8 @@ Einstellungen stehen beim nächsten Start wieder da (GEOS.INI, Abschnitt
   verschiebbaren Speicherblock, Laden/Speichern im Prozess-Thread.
 - Tabellen von `tools/gen_data.py` nach `Klavier/kdata.goh`, Symbol von
   `tools/make_icon.py` (großes Symbol als `icon/klavier-64x40.pcx` für den
-  Icon-Editor). Quelltext im GEOS-Zeichensatz in ASCII-Schreibweise; alle
+  Icon-Editor), Knopfbilder von `tools/make_buttons.py` nach
+  `Klavier/kbutton.goh`. Quelltext im GEOS-Zeichensatz in ASCII-Schreibweise; alle
   gezeichneten Texte und Meldungen liegen in `StringsUI` (ResEdit).
 - „Info über Klavier“ im Menü Datei mit Möllerjaner-Logo. Hilfe als eigene
   FreeGEOS-Hilfe „Klavier Hilfe“, Vorschlag in `hilfe/HILFE-VORSCHLAG.TXT`.
