@@ -416,6 +416,8 @@ int main(void)
     { byte n[] = { 55, 59, 62, 65 }; chord(n, 4, "G7"); }
     { byte n[] = { 60, 63, 66 }; chord(n, 3, "c vermindert"); }
     { byte n[] = { 61, 65, 68 }; chord(n, 3, "Des-Dur"); }
+    { byte n[] = { 49, 58, 61, 64, 67 }; chord(n, 5, "Cisdim7"); }
+    { byte n[] = { 54, 57, 60, 64 }; chord(n, 4, "Fism7b5"); }
     { byte n[] = { 54, 57, 61 }; chord(n, 3, "fis-Moll"); }
     { byte n[] = { 60, 64, 67, 71 }; chord(n, 4, "Cmaj7"); }
     { byte n[] = { 48, 60, 64, 67, 72 }; chord(n, 5, "C-Dur"); }

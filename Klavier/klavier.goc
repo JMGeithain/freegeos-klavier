@@ -317,6 +317,8 @@ typedef struct {
 @chunk char StrNotes[]    = "c|cis|d|dis|e|f|fis|g|gis|a|ais|h";
 @chunk char StrRootMaj[]  = "C|Des|D|Es|E|F|Fis|G|As|A|B|H";
 @chunk char StrRootMin[]  = "c|cis|d|es|e|f|fis|g|gis|a|b|h";
+/* Grundtoene verminderter Akkorde (dim7, m7b5): mit Kreuzen */
+@chunk char StrRootDim[]  = "C|Cis|D|Dis|E|F|Fis|G|Gis|A|B|H";
 @chunk char StrChords[]   = "-Dur|-Moll| vermindert| \237berm\212\247ig|7|maj7|m7|"
                             "sus4|sus2|dim7|6|m6|m7b5";
 @chunk char StrIntervals[]= "Prime|kleine Sekunde|gro\247e Sekunde|kleine Terz|"
@@ -3097,12 +3099,13 @@ Sharp(sword x, sword y)
 /* Akkordmuster als Bitmasken der Tonklassen ab Grundton (Bit 0 =
  * Grundton): Dur, Moll, vermindert, uebermaessig, 7, maj7, m7,
  * sus4, sus2, dim7, 6, m6, m7b5, in der Reihenfolge von StrChords.
- * chordMinor sagt, ob der Grundton klein geschrieben wird. */
+ * chordMinor waehlt die Namen des Grundtons: 0 = Dur-Schreibweise
+ * (Des, Es, As), 1 = klein (Moll), 2 = mit Kreuzen (vermindert). */
 static const word chordMask[13] = {
     0x091, 0x089, 0x049, 0x111, 0x491, 0x891, 0x489, 0x0a1, 0x085,
     0x249, 0x291, 0x289, 0x449
 };
-static const byte chordMinor[13] = { 0, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
+static const byte chordMinor[13] = { 0, 1, 1, 0, 0, 0, 0, 0, 0, 2, 0, 0, 2 };
 
 /* Akkord- oder Intervallname der klingenden Toene */
 /* Namen der klingenden Toene nl[0..cnt-1] (aufsteigend) nach buf:
@@ -3158,7 +3161,8 @@ ChordName(char *buf, const byte *nl, word cnt)
         rm = ((m >> r) | (m << (12 - r))) & 0xfff;
         for (i = 0; i < 13; i++) {
             if (rm == chordMask[i]) {
-                p = PutField(buf, chordMinor[i] ? @StrRootMin : @StrRootMaj, r);
+                p = PutField(buf, chordMinor[i] == 1 ? @StrRootMin :
+                                  chordMinor[i] == 2 ? @StrRootDim : @StrRootMaj, r);
                 p = PutField(p, @StrChords, i);
                 if (r != bass) {
                     *p++ = '/';
