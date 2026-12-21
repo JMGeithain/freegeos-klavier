@@ -67,7 +67,7 @@ MIDI-Datei speichern …*, *Info über Klavier*.
 Computertastatur (weich, mittel, kräftig), Soundkarte oder FM-Synthesizer.
 **Ansicht:** Vollbild, Tastatur (2, 3, 4, 5 Oktaven oder alle 88 Tasten),
 Notenzeile, Akkord- und Notennamen, Stimmen-Übersicht, *Alle Stimmen
-einschalten*, Leuchtfarbe (blau, Wiedergabe grün –
+einschalten*, Leuchtfarbe (eigenes Spiel blau, Wiedergabe in Stimmenfarben –
 oder Regenbogen: jeder Ton seine Farbe), 16 Farben oder Echtfarben.
 
 ## Notenzeile

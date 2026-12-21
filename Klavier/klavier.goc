@@ -685,7 +685,7 @@ typedef struct {
     GIGI_applyMsg = MSG_KL_SET_LIGHT;
 }
 @object GenItemClass KLightSrc = {
-    GI_visMoniker = 'b', "Tasten leuchten blau (Wiedergabe gr\237n)";
+    GI_visMoniker = 'b', "Tasten leuchten blau (Wiedergabe in Stimmenfarben)";
     GII_identifier = LIGHT_SRC;
 }
 @object GenItemClass KLightRain = {
@@ -2322,6 +2322,18 @@ WriteSettings(void)
 /* Programmende: Aufnahme/Wiedergabe stoppen, Klang abbauen,
  * Einstellungen speichern, Lied und Text-Sperre freigeben und die
  * Nachricht an die Oberklasse weitergeben (@callsuper als Rueckgabe). */
+/* Der UI-Thread (er fuehrt Content, Spielflaeche und alle Gen-Objekte
+ * aus) hat normal nur INTERFACE_THREAD_DEF_STACK_SIZE = 2000 Bytes
+ * Stapel. Das Fuellen der Notenschluessel-Polygone braucht im Kern
+ * viel davon; lief er ueber, brach das Zeichnen der Notenzeile ohne
+ * Meldung ab (Bassschluessel und Noten fehlten). Darum mehr Stapel -
+ * so macht es auch der Breadbox-Browser. */
+@method KProcessClass, MSG_PROCESS_CREATE_UI_THREAD
+{
+    stackSize = INTERFACE_THREAD_DEF_STACK_SIZE + 4000;
+    return @callsuper();
+}
+
 @method KProcessClass, MSG_GEN_PROCESS_CLOSE_APPLICATION
 {
     @call KContent::MSG_KL_STOP();
@@ -3166,12 +3178,14 @@ ChordName(char *buf, const byte *nl, word cnt)
 static void
 PaintStaff(void)
 {
-    byte   nl[24], st[24], disp[24], acc[24];
-    sbyte  sh[24];
-    sword  step[24];
+    /* statisch statt auf dem knappen Stapel des UI-Threads */
+    static byte   nl[24], st[24], disp[24], acc[24];
+    static sbyte  sh[24];
+    static sword  step[24];
     word   cnt = 0, i, j, c, fsBig, fsSmall;
     sword  xc, x, y, rx, ry, k, tx;
-    char   buf[64], *p;
+    static char buf[64];
+    char   *p;
     Boolean any;
 
     if (stY1 <= stY0) return;

@@ -25,6 +25,7 @@ typedef struct { word flags; } MouseReturnParams;
 #define VOF_GEOMETRY_INVALID 0x80
 #define VOF_IMAGE_INVALID 0x20
 #define VUM_DELAYED_VIA_UI_QUEUE 3
+#define INTERFACE_THREAD_DEF_STACK_SIZE 2000
 #define CF_INDEX 0
 #define CF_RGB 2
 #define ODD_EVEN 0

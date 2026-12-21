@@ -30,6 +30,7 @@ sig = {
     'MSG_META_CONTENT_VIEW_SIZE_CHANGED': 'void %s(word viewWidth, word viewHeight, word viewWindow)',
     'MSG_META_START_SELECT': MOUSE, 'MSG_META_END_SELECT': MOUSE, 'MSG_META_PTR': MOUSE,
     'MSG_GEN_PROCESS_CLOSE_APPLICATION': 'word %s(void)',
+    'MSG_PROCESS_CREATE_UI_THREAD': 'int %s(word *newThread, void *cls, word stackSize)',
 }
 def meth(m):
     cls, msg = m.group(1), m.group(2)

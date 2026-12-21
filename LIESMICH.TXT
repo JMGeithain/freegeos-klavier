@@ -42,7 +42,7 @@ MENöS
             Computertastatur, Soundkarte oder FM-Synthesizer
   Ansicht   Vollbild, Tastatur (2/3/4/5 Oktaven, 88 Tasten),
             Notenzeile, Akkord- und Notennamen, Stimmen-öbersicht,
-            Alle Stimmen einschalten, Leuchtfarbe (blau/grÅn
+            Alle Stimmen einschalten, Leuchtfarbe (blau/Stimmenfarben
             oder Regenbogen), 16 Farben / Echtfarben
 
 STIMMEN-öBERSICHT
