@@ -1,4 +1,4 @@
-KLAVIER 1.0.3 FöR FREEGEOS
+KLAVIER 1.0.6 FöR FREEGEOS
 ========================
 
 Mehrstimmiges Tasteninstrument mit zwîlf KlÑngen: FlÅgel, E-Piano,
@@ -44,7 +44,7 @@ MENöS
             Computertastatur, Soundkarte oder FM-Synthesizer
   Ansicht   Vollbild, Tastatur (2/3/4/5 Oktaven, 88 Tasten),
             Notenzeile, Akkord- und Notennamen, Stimmen-öbersicht,
-            Alle Stimmen einschalten, Leuchtfarbe (blau/Stimmenfarben
+            Alle Stimmen einschalten, Leuchtfarbe (blau oder Regenbogen
             oder Regenbogen), 16 Farben / Echtfarben
 
 STIMMEN-öBERSICHT
