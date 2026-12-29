@@ -1,15 +1,17 @@
 #!/usr/bin/env python3
 """Erzeugt Klavier/kdata.goh fuer Klavier (FreeGEOS):
 
-  incTab     Phasenschritt (32 Bit) fuer die Noten 108..119 bei 11025 Hz
-  freq10     Frequenz in 1/10 Hz fuer die Noten 0..108 (Anzeige)
-  sin256     sin * 4096, 256 Schritte (Wellentabellen, Tremolo)
-  clipTab    weiche Begrenzung (|x|/2 -> 0..127)
-  harmA/B    Teiltonstaerken je Instrument: A = Anschlag (hell), B = Klang
-             danach; der Klang blendet von A nach B
-  instTab    Huellkurven und Eigenschaften je Instrument
-  clefG/F    Violin- und Bassschluessel als Umriss (aus FreeSerif, GPL mit
-             Schrift-Ausnahme), in 1/16 Linienabstand
+  phaseStepTable        Phasenschritt (32 Bit) fuer die Noten 108..119
+                        bei 11025 Hz
+  frequencyTenthsTable  Frequenz in 1/10 Hz fuer die Noten 0..108 (Anzeige)
+  sineTable256          sin * 4096, 256 Schritte (Wellentabellen, Tremolo)
+  softClipTable         weiche Begrenzung (|x|/2 -> 0..127)
+  attackHarmonics/      Teiltonstaerken je Instrument: Anschlag (hell)
+  sustainHarmonics      und Klang danach; der Klang blendet dazwischen
+  instrumentTable       Huellkurven und Eigenschaften je Instrument
+  trebleClefPoints/     Violin- und Bassschluessel als Umriss (aus
+  bassClefPoints        FreeSerif, GPL mit Schrift-Ausnahme), in
+                        1/16 Linienabstand
 
 Aufruf:  python3 gen_data.py"""
 import math, os
@@ -17,8 +19,8 @@ import math, os
 here = os.path.dirname(os.path.abspath(__file__))
 OUT = os.path.join(here, '..', 'Klavier', 'kdata.goh')
 RATE = 11025
-BLOCK = 32
-NH = 24
+SAMPLES_PER_CONTROL_STEP = 32
+HARMONIC_COUNT = 24
 
 
 def freq(n):
@@ -26,8 +28,8 @@ def freq(n):
 
 
 inc = [round(freq(108 + i) * 2 ** 32 / RATE) for i in range(12)]
-freq10 = [round(freq(n) * 10) for n in range(109)]
-sin256 = [round(4096 * math.sin(2 * math.pi * i / 256)) for i in range(256)]
+frequencyTenthsTable = [round(freq(n) * 10) for n in range(109)]
+sineTable256 = [round(4096 * math.sin(2 * math.pi * i / 256)) for i in range(256)]
 clip = [round(127 * math.tanh((2 * i) / 118.0)) for i in range(512)]
 
 
@@ -35,17 +37,17 @@ def coef(t):
     """Beiwert je Block: nach t Sekunden sind ~95 % des Weges geschafft"""
     if t <= 0:
         return 0
-    return max(1, min(32767, round(32768 * (1 - math.exp(-BLOCK * 3 / (t * RATE))))))
+    return max(1, min(32767, round(32768 * (1 - math.exp(-SAMPLES_PER_CONTROL_STEP * 3 / (t * RATE))))))
 
 
 def att(t):
     """Anstieg je Block (Q16 von 32767)"""
-    return min(round(32767 * 65536 * BLOCK / (max(t, 0.0005) * RATE)), 32767 * 65536)
+    return min(round(32767 * 65536 * SAMPLES_PER_CONTROL_STEP / (max(t, 0.0005) * RATE)), 32767 * 65536)
 
 
 # ---------------------------------------------------------------- Instrumente
 # Teiltoene: dict Teilton -> Staerke (0..255)
-def spec(fn, n=NH):
+def spec(fn, n=HARMONIC_COUNT):
     return {h: fn(h) for h in range(1, n + 1)}
 
 
@@ -53,7 +55,7 @@ def pluck(p, k):
     return spec(lambda h: 255 * abs(math.sin(math.pi * h * p)) / h ** k / abs(math.sin(math.pi * p)))
 
 
-def saw(k, n=NH):
+def saw(k, n=HARMONIC_COUNT):
     return spec(lambda h: 255 / h ** k, n)
 
 
@@ -98,7 +100,7 @@ for ins in INSTR:
 
 
 def harm_row(d):
-    return [d.get(h, 0) for h in range(1, NH + 1)]
+    return [d.get(h, 0) for h in range(1, HARMONIC_COUNT + 1)]
 
 
 # ---------------------------------------------------------------- Schluessel
@@ -201,33 +203,33 @@ def table(f, ctype, name, vals, per=12, w=6):
 
 with open(OUT, 'w') as f:
     f.write('/* Erzeugt von tools/gen_data.py - nicht von Hand aendern. */\n\n')
-    f.write('#define NINSTR %d\n#define NH %d\n#define NCLEFG %d\n#define NCLEFF %d\n\n'
-            % (len(INSTR), NH, len(clefs['G']), len(clefs['F'])))
-    table(f, 'dword', 'incTab', ['%dUL' % v for v in inc], 4, 12)
-    table(f, 'word', 'freq10', freq10, 12, 5)
-    table(f, 'sword', 'sin256', sin256, 12, 5)
-    table(f, 'byte', 'clipTab', clip, 16, 3)
-    f.write('static const byte harmA[NINSTR][NH] = {\n')
+    f.write('#define INSTRUMENT_COUNT %d\n#define HARMONIC_COUNT %d\n#define TREBLE_CLEF_POINT_COUNT %d\n#define BASS_CLEF_POINT_COUNT %d\n\n'
+            % (len(INSTR), HARMONIC_COUNT, len(clefs['G']), len(clefs['F'])))
+    table(f, 'dword', 'phaseStepTable', ['%dUL' % v for v in inc], 4, 12)
+    table(f, 'word', 'frequencyTenthsTable', frequencyTenthsTable, 12, 5)
+    table(f, 'sword', 'sineTable256', sineTable256, 12, 5)
+    table(f, 'byte', 'softClipTable', clip, 16, 3)
+    f.write('static const byte attackHarmonics[INSTRUMENT_COUNT][HARMONIC_COUNT] = {\n')
     for ins in INSTR:
         f.write('    { %s },\n' % ', '.join(str(v) for v in harm_row(ins['A'])))
-    f.write('};\n\nstatic const byte harmB[NINSTR][NH] = {\n')
+    f.write('};\n\nstatic const byte sustainHarmonics[INSTRUMENT_COUNT][HARMONIC_COUNT] = {\n')
     for ins in INSTR:
         f.write('    { %s },\n' % ', '.join(str(v) for v in harm_row(ins['B'])))
     f.write('};\n\n')
     f.write('/* Anstieg, Abfall 1, Stufe, Abfall 2, Ausklang, Blende, Staffel,\n'
             ' * Anschlag->Laut, Anschlag->Hell, Schwebung, Tremolo-Tiefe,\n'
             ' * Tremolo-Schritt, Oktavlage, Pegel */\n')
-    f.write('static const InstrDef instTab[NINSTR] = {\n')
+    f.write('static const InstrumentDefinition instrumentTable[INSTRUMENT_COUNT] = {\n')
     for ins in INSTR:
         tdepth, trate = ins['trem']
-        tstep = round(trate * BLOCK / RATE * 65536)     # 8.8 je Block auf 256 Schritte
+        tstep = round(trate * SAMPLES_PER_CONTROL_STEP / RATE * 65536)     # 8.8 je Block auf 256 Schritte
         f.write('    { %dUL, %d, %d, %d, %d, %d, %d, %d, %d, %d, %d, %d, %d, %d },   /* %s */\n' % (
             att(ins['a']), coef(ins['d1']), ins['lv'], coef(ins['d2']), coef(ins['rel']),
             coef(ins['mo']), ins['ks'], ins['va'], ins['vb'], round(ins['det'] * 2.367),
             tdepth, tstep, ins['oct'], ins['gain'],
             ins['name'].replace('\\237', 'ue')))
     f.write('};\n\n')
-    for key, name in (('G', 'clefG'), ('F', 'clefF')):
+    for key, name in (('G', 'trebleClefPoints'), ('F', 'bassClefPoints')):
         pts = clefs[key]
         f.write('static const sbyte %s[%d][2] = {\n' % (name, len(pts)))
         for i in range(0, len(pts), 8):
@@ -249,7 +251,7 @@ with open(OUT, 'w') as f:
         elif 40 <= p <= 55: v = 10
         else: v = 0
         gm[p] = v
-    table(f, 'byte', 'gmMap', gm, 16, 2)
+    table(f, 'byte', 'generalMidiMap', gm, 16, 2)
 for k in clefs:
     xs = [p[0] for p in clefs[k]]; ys = [p[1] for p in clefs[k]]
     assert max(map(abs, xs + ys)) < 128, k

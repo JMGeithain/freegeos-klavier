@@ -1,0 +1,5 @@
+# PC/GEOS-Quellen: GOC ist C mit GEOS-Erweiterungen.
+# GitHub kennt .goc/.goh nicht und zaehlte sonst nur die
+# Python-Hilfsskripte (Bau, Bilder, Hilfe) als Hauptsprache.
+*.goc linguist-language=C
+*.goh linguist-language=C

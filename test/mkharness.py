@@ -17,14 +17,14 @@ KBD = 'void %s(word character, word flags, word state)'
 sig = {
     'MSG_VIS_DRAW': 'void %s(GStateHandle gstate)',
     'MSG_VIS_RECALC_SIZE': 'dword %s(void)',
-    'MSG_KP_NOTE': 'void %s(word note, word vel)',
-    'MSG_KP_PEDAL': 'void %s(word on)',
-    'MSG_KP_SET_INSTR': 'void %s(word instr)',
+    'MSG_KP_NOTE': 'void %s(word note, word velocity)',
+    'MSG_KP_PEDAL': 'void %s(word pedalIsDown)',
+    'MSG_KP_SET_INSTR': 'void %s(word instrumentIndex)',
     'MSG_KP_OPEN_SELECTED': 'void %s(word entryNum, word entryFlags)',
     'MSG_KL_SET_SHOW': 'void %s(word selectedBooleans)',
     'MSG_KL_SET_PEDAL': 'void %s(word selectedBooleans)',
     'MSG_KL_SET_TEMPO': 'void %s(WWFixedAsDWord value)',
-    'MSG_KL_SONG_LOADED': 'void %s(word instr)',
+    'MSG_KL_SONG_LOADED': 'void %s(word instrumentIndex)',
     'MSG_KL_KEY': KBD, 'MSG_META_KBD_CHAR': KBD,
     'MSG_META_CONTENT_VIEW_WIN_OPENED': 'void %s(word viewWidth, word viewHeight, word viewWindow)',
     'MSG_META_CONTENT_VIEW_SIZE_CHANGED': 'void %s(word viewWidth, word viewHeight, word viewWindow)',
@@ -45,10 +45,10 @@ rep = {
     '@call KContent::MSG_VIS_VUP_CREATE_GSTATE()': 'mock_create_gstate()',
     '@call KContent::MSG_KL_STOP()': 'KContentClass_MSG_KL_STOP()',
     '@send KContent::MSG_KL_SONG_LOADED(': 'KContentClass_MSG_KL_SONG_LOADED(',
-    '@call KOpenSel::MSG_GEN_FILE_SELECTOR_GET_SELECTION(fsName)': 'mock_getsel(fsName)',
+    '@call KOpenSel::MSG_GEN_FILE_SELECTOR_GET_SELECTION(dialogFileName)': 'mock_getsel(dialogFileName)',
     '@call KOpenSel::MSG_GEN_PATH_GET_DISK_HANDLE()': '0',
     '@call KSaveSel::MSG_GEN_PATH_GET_DISK_HANDLE()': '0',
-    '@call KSaveName::MSG_VIS_TEXT_GET_ALL_PTR(fsName)': 'mock_gettext(fsName)',
+    '@call KSaveName::MSG_VIS_TEXT_GET_ALL_PTR(dialogFileName)': 'mock_gettext(dialogFileName)',
     '@call KPrimary::MSG_GEN_DISPLAY_GET_MAXIMIZED()': 'mockMax',
     '@call KPrimary::MSG_GEN_DISPLAY_SET_MAXIMIZED()': 'mockMax = 1',
     '@call KPrimary::MSG_GEN_DISPLAY_SET_NOT_MAXIMIZED()': 'mockMax = 0',
@@ -71,10 +71,10 @@ head = ['#include "mock.h"',
 for n, v in chunks:
     head.append('static const char S_%s[] = %s;' % (n, v))
 head.append('void KContentClass_MSG_KL_STOP(void);')
-head.append('void KContentClass_MSG_KL_SONG_LOADED(word instr);')
-head.append('void KProcessClass_MSG_KP_NOTE(word note, word vel);')
+head.append('void KContentClass_MSG_KL_SONG_LOADED(word instrumentIndex);')
+head.append('void KProcessClass_MSG_KP_NOTE(word note, word velocity);')
 head.append('void KProcessClass_MSG_KP_PEDAL(word on);')
-head.append('void KProcessClass_MSG_KP_SET_INSTR(word instr);')
+head.append('void KProcessClass_MSG_KP_SET_INSTR(word instrumentIndex);')
 head.append('void KProcessClass_MSG_KP_ALL_OFF(void);')
 open(os.path.join(here, 'harness_gen.c'), 'w', encoding='latin-1').write('\n'.join(head) + '\n' + s)
 print('harness_gen.c geschrieben')

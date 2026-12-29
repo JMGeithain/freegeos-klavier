@@ -1,5 +1,7 @@
 # Klavier für FreeGEOS
 
+**Version 1.0.3 (28. Dezember 2026):** Im Info-Fenster steht jetzt zusätzlich „Programmiert mit Hilfe von KI (Muse, ChatGPT und Claude)“. Sonst unverändert gegenüber 1.0.2.
+
 Mehrstimmiges Tasteninstrument für FreeGEOS (PC/GEOS 2.x und neuer):
 zwölf Klänge von Flügel über Cembalo bis Kirchenorgel, eine große Tastatur,
 die mit dem Fenster mitwächst – bis zum ganzen Bildschirm –, darüber eine
@@ -20,7 +22,9 @@ speichern, MIDI-Dateien laden und abspielen.
 `klavier.geo` (oder die Fehlerprüf-Version `klavierec.geo`) aus dem Ordner
 `fertig` bzw. aus dem Download *klavier-geo* unter Actions → *Bauen* in den
 Ordner `WORLD` der FreeGEOS-Installation kopieren und im GeoManager
-**Klavier** öffnen. Für den vollen Klang braucht FreeGEOS eine Soundkarte mit
+**Klavier** öffnen. Nur **eine** der beiden Fassungen darf in `WORLD`
+liegen (gleicher Token `KLAV`); die Hilfedatei `fertig/KLAVH.000`
+(„Klavier Hilfe“) gehört nach `USERDATA\HELP`. Für den vollen Klang braucht FreeGEOS eine Soundkarte mit
 Sample-Wiedergabe (DOSBox: Sound Blaster 16) und genug Rechenzeit (DOSBox
 `cycles=max`). Ohne sie spielen FM-Synthesizer oder PC-Lautsprecher die
 passenden General-MIDI-Klänge (Menü *Klang*).
@@ -165,3 +169,27 @@ python3 midi_check.py pruefe && python3 render.py
 ```
 
 2026 © Johannes Möller, Syhra – Apache-Lizenz 2.0
+
+## Echte GeoWrite-Hilfe (25. Dezember 2026)
+
+Aus `hilfe/HILFE-VORSCHLAG.TXT` wurde die compilierte Hilfedatei `fertig/KLAVH.000` („Klavier Hilfe“) erzeugt (Berkeley-Systemschrift, Umlaute korrekt). Sie gehört nach `USERDATA\HELP`; F1 bzw. das Fragezeichen öffnet sie.  Nur eine Sprachfassung mit demselben Langnamen darf dort liegen.
+
+## Version 1.0.1 (25. Dezember 2026)
+
+F1 löst die Hilfe nicht mehr selbst aus (`HelpSendHelpNotification` aus dem beweglichen DrawCode-Segment konnte nach dem Verschieben von Ressourcen mit KR-09 abstürzen, wie bei GeoWeihnacht 1.3). F1 geht jetzt wie eine unbekannte Taste an die Oberfläche weiter, die sie über `ATTR_GEN_HELP_FILE` („Klavier Hilfe“) und `ATTR_GEN_HELP_CONTEXT "TOC"` am Hauptfenster öffnet – derselbe Weg wie der Fragezeichen-Knopf, kein Doppel-Öffnen. In Basebox geprüft (F1 und Fragezeichen öffnen das Inhaltsverzeichnis, Thema und Schließen gehen, Kernfunktion läuft; Screenshot `bilder/hilfe.png`, Rot/Blau der Aufnahme korrigiert). Noch nicht hochgeladen.
+
+## Version 1.0.2 (27. Dezember 2026)
+
+Sprechende Variablennamen im ganzen Programm, Verhalten unverändert:
+aus `sInstr`, `nEv`, `keyState`, `W`/`H`, `sp`, `VcStart`, `RdByte`,
+`GArea`, `Pct`, `NoteClr` u. a. wurden `currentInstrument`,
+`songEventCount`, `heldKeySources`, `surfaceWidth`/`surfaceHeight`,
+`staffLineSpacing`, `StartSynthVoice`, `ReadMidiByte`, `SetAreaColor`,
+`PercentOf`, `ReleaseNote`; Konstanten, Strukturfelder, erzeugte
+Tabellen (`instrumentTable`, `sineTable256`, …) und die lokalen Namen
+je Funktion sind ebenfalls ausgeschrieben, mehrdeutige Variablen
+aufgeteilt. Ressourcen-, Objekt-, Nachrichten- und Token-Namen sowie
+alle sichtbaren Texte bleiben gleich; die Hilfe-/F1-Fassung aus 1.0.1
+ist unverändert enthalten. Regeln und Glossar stehen in
+`ARCHITEKTUR.md`. Gebaut (NC und EC, 0 Warnungen), Prüfstand und
+Basebox-Test bestanden; noch nicht hochgeladen.

@@ -44,8 +44,8 @@ static void run(dword ticks)
     dword i;
     for (i = 0; i < ticks; i++) {
         mockTime++;
-        if (timerPending) KProcessClass_MSG_KP_PUMP();
-        if (seqTimer) KContentClass_MSG_KL_TICK();
+        if (pumpTimerPending) KProcessClass_MSG_KP_PUMP();
+        if (sequenceTimerHandle) KContentClass_MSG_KL_TICK();
     }
 }
 
@@ -111,7 +111,7 @@ static void note(byte n, byte v)
 static int voicesOn(void)
 {
     int i, c = 0;
-    for (i = 0; i < NVOICE; i++) if (voice[i].on) c++;
+    for (i = 0; i < MAX_SYNTH_VOICES; i++) if (synthVoices[i].active) c++;
     return c;
 }
 
@@ -131,16 +131,16 @@ static void mouse(int what, int x, int y)
 /* Mitte der weissen Taste n (Bildschirmpunkte) */
 static int whiteMid(byte n)
 {
-    word i = WhiteNum(n) - WhiteNum(lo);
-    return (WhiteX(i) + WhiteX(i + 1)) / 2;
+    word i = WhiteKeyNumber(n) - WhiteKeyNumber(lowestVisibleNote);
+    return (WhiteKeyX(i) + WhiteKeyX(i + 1)) / 2;
 }
 
-static void instr(int i)
+static void chooseInstrument(int instrumentIndex)
 {
-    KContentClass_MSG_KL_SET_INSTRUMENT(i);
+    KContentClass_MSG_KL_SET_INSTRUMENT(instrumentIndex);
 }
 
-static const char *iname[NINSTR] = {
+static const char *instrumentNames[INSTRUMENT_COUNT] = {
     "00-fluegel", "01-e-piano", "02-cembalo", "03-kirchenorgel", "04-jazz-orgel",
     "05-harmonium", "06-akkordeon", "07-celesta", "08-vibraphon", "09-spieluhr",
     "10-streicher", "11-harfe"
@@ -150,17 +150,17 @@ static void chord(const byte *n, int c, const char *want)
 {
     char buf[64];
     int i;
-    memset(keyState, 0, sizeof keyState);
-    for (i = 0; i < c; i++) keyState[n[i]] = SRC_KBD;
+    memset(heldKeySources, 0, sizeof heldKeySources);
+    for (i = 0; i < c; i++) heldKeySources[n[i]] = SOURCE_KEYBOARD;
     {
         byte nl[24];
         word cnt = 0, k;
-        for (k = 0; k < 128; k++) if (keyState[k]) nl[cnt++] = (byte) k;
-        ChordName(buf, nl, cnt);
+        for (k = 0; k < 128; k++) if (heldKeySources[k]) nl[cnt++] = (byte) k;
+        BuildChordName(buf, nl, cnt);
     }
     printf("  Akkord: %-16s (Soll %s)\n", buf, want);
     CHECK(strcmp(buf, want) == 0, "Akkordname %s statt %s", buf, want);
-    memset(keyState, 0, sizeof keyState);
+    memset(heldKeySources, 0, sizeof heldKeySources);
 }
 
 /* MIDI-Datei Format 1 mit zwei Spuren, Tempowechsel, laufendem Status,
@@ -202,29 +202,29 @@ int main(void)
 
     LOG = fopen("/dev/null", "w");
     ReadSettings();
-    SoundInit();
+    InitializeSound();
     /* Spielflaeche meldet die Groesse der Ansicht */
     resize(700, 360);
     CHECK(KPianoClass_MSG_VIS_RECALC_SIZE() == MAKE_SIZE_DWORD(700, 360), "Groesse der Spielflaeche");
     resize(616, 300);
 
     /* ---- Tonhoehe aller Klaenge (A4), Oktavlage beachtet ---- */
-    for (i = 0; i < NINSTR; i++) {
-        double want = 440.0 * pow(2, instTab[i].oct / 12.0), g0, g1;
-        instr(i);
+    for (i = 0; i < INSTRUMENT_COUNT; i++) {
+        double want = 440.0 * pow(2, instrumentTable[i].octaveShiftSemitones / 12.0), g0, g1;
+        chooseInstrument(i);
         capN = 0;
         note(69, 100);
         run(60);
         g0 = goertzel(3000, 9000, want);
         g1 = goertzel(3000, 9000, want * 1.0595);
-        printf("%-16s A4: %.0f Hz  Staerke %.1f (Nachbar %.1f)\n", iname[i], want, g0, g1);
-        CHECK(g0 > 4 * g1 && g0 > 1, "%s: Grundton fehlt", iname[i]);
+        printf("%-16s A4: %.0f Hz  Staerke %.1f (Nachbar %.1f)\n", instrumentNames[i], want, g0, g1);
+        CHECK(g0 > 4 * g1 && g0 > 1, "%s: Grundton fehlt", instrumentNames[i]);
         note(69, 0);
         quiet();
     }
 
     /* ---- Mehrstimmig: C-Dur-Dreiklang auf dem Fluegel ---- */
-    instr(0);
+    chooseInstrument(0);
     capN = 0;
     note(60, 100); note(64, 100); note(67, 100);
     run(60);
@@ -253,7 +253,7 @@ int main(void)
     printf("Fluegel losgelassen: nach 0,5 s %.2f\n", rms(a + 5000, a + 6000));
     CHECK(rms(a + 5000, a + 6000) < r2 * 0.3, "Daempfer");
     quiet();
-    instr(3);
+    chooseInstrument(3);
     capN = 0;
     note(57, 110);
     run(240);
@@ -265,18 +265,18 @@ int main(void)
     quiet();
 
     /* ---- Anschlag: leise / laut ---- */
-    instr(0);
+    chooseInstrument(0);
     capN = 0; note(60, 30); run(30); r1 = rms(500, 3000); note(60, 0); quiet();
     capN = 0; note(60, 127); run(30); r2 = rms(500, 3000); note(60, 0); quiet();
     printf("Anschlag 30: %.1f, Anschlag 127: %.1f\n", r1, r2);
     CHECK(r2 > 2.5 * r1 && r2 < 8 * r1, "Anschlagdynamik");
-    instr(3);
+    chooseInstrument(3);
     capN = 0; note(60, 30); run(30); r1 = rms(1500, 3000); note(60, 0); quiet();
     capN = 0; note(60, 127); run(30); r2 = rms(1500, 3000); note(60, 0); quiet();
     CHECK(fabs(r1 / r2 - 1) < 0.05, "Orgel ohne Anschlagdynamik (%.1f / %.1f)", r1, r2);
 
     /* ---- Haltepedal ---- */
-    instr(0);
+    chooseInstrument(0);
     capN = 0;
     note(62, 100);
     run(10);
@@ -298,16 +298,16 @@ int main(void)
     run(60);
     printf("14 Toene: %d Stimmen klingen, uebersteuert %.1f %%\n", voicesOn(),
            100.0 * clipped(0, capN) / capN);
-    CHECK(voicesOn() == NVOICE, "Stimmenzahl");
+    CHECK(voicesOn() == MAX_SYNTH_VOICES, "Stimmenzahl");
     CHECK(clipped(0, capN) < capN / 30, "zu stark uebersteuert");
     for (k = 0; k < 14; k++) note(48 + 2 * k, 0);
     quiet();
 
     /* ---- alle Klaenge: Melodie und Akkord, Pegel, WAV ---- */
-    for (i = 0; i < NINSTR; i++) {
+    for (i = 0; i < INSTRUMENT_COUNT; i++) {
         static const byte mel[] = { 60, 62, 64, 65, 67, 69, 71, 72 };
         double r;
-        instr(i);
+        chooseInstrument(i);
         capN = 0;
         for (k = 0; k < 8; k++) {
             note(mel[k], 90);
@@ -320,16 +320,16 @@ int main(void)
         note(48, 0); note(55, 0); note(64, 0); note(72, 0);
         run(150);
         r = rms(0, capN);
-        printf("%-16s Pegel %5.1f  uebersteuert %4.2f %%\n", iname[i], r,
+        printf("%-16s Pegel %5.1f  uebersteuert %4.2f %%\n", instrumentNames[i], r,
                100.0 * clipped(0, capN) / capN);
-        wav(iname[i], 0, capN);
-        CHECK(r > 6, "%s zu leise", iname[i]);
-        CHECK(clipped(0, capN) < capN / 40, "%s uebersteuert", iname[i]);
+        wav(instrumentNames[i], 0, capN);
+        CHECK(r > 6, "%s zu leise", instrumentNames[i]);
+        CHECK(clipped(0, capN) < capN / 40, "%s uebersteuert", instrumentNames[i]);
         quiet();
     }
 
     /* ---- Hall ---- */
-    instr(3);
+    chooseInstrument(3);
     KProcessClass_MSG_KP_SET_HALL(0);
     capN = 0; note(60, 100); run(30); note(60, 0); run(60);
     r1 = rms(5500 + 2500, 5500 + 4000);
@@ -344,47 +344,47 @@ int main(void)
     KProcessClass_MSG_KP_SET_HALL(1);
 
     /* ---- FM-Ersatz ---- */
-    KProcessClass_MSG_KP_SET_OUTPUT(OUT_SYNTH);
+    KProcessClass_MSG_KP_SET_OUTPUT(OUTPUT_SYNTHESIZER);
     fmNotes = 0;
     note(60, 100); note(64, 100); note(67, 100);
     CHECK(fmNotes == 3, "FM: drei Toene (%d)", fmNotes);
     KProcessClass_MSG_KP_PEDAL(1);
     note(60, 0);
-    CHECK(fmNote[0] == 60, "FM: Pedal haelt");
+    CHECK(fmVoiceNote[0] == 60, "FM: Pedal haelt");
     KProcessClass_MSG_KP_PEDAL(0);
-    CHECK(fmNote[0] == NO_NOTE, "FM: Pedal los");
+    CHECK(fmVoiceNote[0] == NO_NOTE, "FM: Pedal los");
     KProcessClass_MSG_KP_ALL_OFF();
-    KProcessClass_MSG_KP_SET_OUTPUT(OUT_DIGITAL);
-    instr(0);
+    KProcessClass_MSG_KP_SET_OUTPUT(OUTPUT_DIGITAL);
+    chooseInstrument(0);
 
     /* ---- Computertastatur ---- */
     resize(616, 300);
     key('y', CF_FIRST_PRESS);
-    CHECK(keyState[48] == SRC_KBD && voice[0].on && voice[0].note == 48, "Y = c (48)");
+    CHECK(heldKeySources[48] == SOURCE_KEYBOARD && synthVoices[0].active && synthVoices[0].note == 48, "Y = c (48)");
     key('e', CF_FIRST_PRESS);
-    CHECK(keyState[64], "E = e' (64)");
+    CHECK(heldKeySources[64], "E = e' (64)");
     key('e', CF_REPEAT_PRESS);
     key('E', CF_RELEASE);
-    CHECK(!keyState[64], "E los");
+    CHECK(!heldKeySources[64], "E los");
     key(0x9a, CF_FIRST_PRESS);
-    CHECK(keyState[63], "oe = dis' (63)");
+    CHECK(heldKeySources[63], "oe = dis' (63)");
     key(0x9a, CF_RELEASE);
     key(' ', CF_FIRST_PRESS);
-    CHECK(pedSent && pedal, "Leertaste = Pedal");
+    CHECK(pedalStateSent && pedalDown, "Leertaste = Pedal");
     key('Y', CF_RELEASE);
-    CHECK(!keyState[48] && voice[0].on && voice[0].st != 3, "mit Pedal klingt c weiter");
+    CHECK(!heldKeySources[48] && synthVoices[0].active && synthVoices[0].envelopeStage != 3, "mit Pedal klingt c weiter");
     key(' ', CF_RELEASE);
-    CHECK(!pedSent && voice[0].st == 3, "Pedal los");
+    CHECK(!pedalStateSent && synthVoices[0].envelopeStage == 3, "Pedal los");
     key(VC_RIGHT | (CS_CONTROL << 8), CF_FIRST_PRESS);
-    CHECK(sKbBase == 60, "Spiellage hoch");
+    CHECK(keyboardBaseNote == 60, "Spiellage hoch");
     key('y', CF_FIRST_PRESS);
-    CHECK(keyState[60], "Y nach Spiellage hoch = c'");
+    CHECK(heldKeySources[60], "Y nach Spiellage hoch = c'");
     key('y', CF_RELEASE);
     key(VC_LEFT | (CS_CONTROL << 8), CF_FIRST_PRESS);
     key(VC_DOWN | (CS_CONTROL << 8), CF_FIRST_PRESS);
-    CHECK(sInstr == 1, "Pfeil runter = naechster Klang");
+    CHECK(currentInstrument == 1, "Pfeil runter = naechster Klang");
     key(VC_UP | (CS_CONTROL << 8), CF_FIRST_PRESS);
-    CHECK(sInstr == 0, "Pfeil hoch = voriger Klang");
+    CHECK(currentInstrument == 0, "Pfeil hoch = voriger Klang");
     key(VC_F11 | (CS_CONTROL << 8), CF_FIRST_PRESS);
     CHECK(mockMax == 1, "F11 = Vollbild");
     key(VC_F11 | (CS_CONTROL << 8), CF_FIRST_PRESS);
@@ -393,20 +393,20 @@ int main(void)
 
     /* ---- Maus: Tasten, Anschlag, Gleiten ---- */
     printf("Tastatur 616x300: Tasten %d..%d, %d weisse, oben %d, unten %d, schwarz %dx%d\n",
-           lo, hi, nWhite, kY0, kY1, bW, bH);
-    mouse(0, whiteMid(60), kY1 - 8);
-    CHECK(keyState[60] == SRC_MOUSE, "Klick c'");
-    k = voice[0].amp0;
-    mouse(2, whiteMid(60), kY1 - 8);
-    mouse(0, whiteMid(60), kY0 + bH + 3);
-    CHECK(keyState[60] && voice[0].amp0 < k, "hinten angeschlagen = leiser (%d / %d)", voice[0].amp0, k);
-    mouse(1, whiteMid(62), kY0 + bH + 3);
-    CHECK(!keyState[60] && keyState[62], "gleiten auf d'");
-    mouse(1, WhiteX(WhiteNum(60) - WhiteNum(lo) + 1), kY0 + 10);
-    CHECK(keyState[61], "schwarze Taste cis'");
+           lowestVisibleNote, highestVisibleNote, whiteKeyCount, keyboardTop, keyboardBottom, blackKeyWidth, blackKeyHeight);
+    mouse(0, whiteMid(60), keyboardBottom - 8);
+    CHECK(heldKeySources[60] == SOURCE_MOUSE, "Klick c'");
+    k = synthVoices[0].attackLevel;
+    mouse(2, whiteMid(60), keyboardBottom - 8);
+    mouse(0, whiteMid(60), keyboardTop + blackKeyHeight + 3);
+    CHECK(heldKeySources[60] && synthVoices[0].attackLevel < k, "hinten angeschlagen = leiser (%d / %d)", synthVoices[0].attackLevel, k);
+    mouse(1, whiteMid(62), keyboardTop + blackKeyHeight + 3);
+    CHECK(!heldKeySources[60] && heldKeySources[62], "gleiten auf d'");
+    mouse(1, WhiteKeyX(WhiteKeyNumber(60) - WhiteKeyNumber(lowestVisibleNote) + 1), keyboardTop + 10);
+    CHECK(heldKeySources[61], "schwarze Taste cis'");
     snap("maus-cis");
     mouse(2, 0, 0);
-    CHECK(!keyState[61] && !keyState[62], "Maus los");
+    CHECK(!heldKeySources[61] && !heldKeySources[62], "Maus los");
     quiet();
 
     /* ---- Akkord- und Intervallnamen ---- */
@@ -431,7 +431,7 @@ int main(void)
 
     /* ---- Aufnahme ---- */
     KContentClass_MSG_KL_RECORD();
-    CHECK(songMode == MODE_REC, "Aufnahme laeuft");
+    CHECK(songMode == SONG_RECORDING, "Aufnahme laeuft");
     run(30);                                    /* Stille vor dem ersten Ton faellt weg */
     key('c', CF_FIRST_PRESS);  run(30);
     key('c', CF_RELEASE);      run(6);
@@ -439,22 +439,22 @@ int main(void)
     key(' ', CF_FIRST_PRESS);
     key('b', CF_RELEASE);      run(30);
     key(' ', CF_RELEASE);
-    mouse(0, whiteMid(72), kY1 - 8); run(30);
+    mouse(0, whiteMid(72), keyboardBottom - 8); run(30);
     snap("aufnahme");
     KContentClass_MSG_KL_STOP();
-    CHECK(songMode == MODE_IDLE, "Aufnahme aus");
-    printf("Aufnahme: %d Ereignisse\n", nEv);
-    CHECK(chUsed == 1 && chProg[0] == 0, "Aufnahme auf Kanal 1 (%04x)", chUsed);
-    CHECK(nEv == 8, "8 Ereignisse (%d)", nEv);
-    mouse(2, whiteMid(72), kY1 - 8);
-    CHECK(nEv == 8, "nach Stopp nichts mehr aufnehmen");
+    CHECK(songMode == SONG_IDLE, "Aufnahme aus");
+    printf("Aufnahme: %d Ereignisse\n", songEventCount);
+    CHECK(usedChannelMask == 1 && channelProgram[0] == 0, "Aufnahme auf Kanal 1 (%04x)", usedChannelMask);
+    CHECK(songEventCount == 8, "8 Ereignisse (%d)", songEventCount);
+    mouse(2, whiteMid(72), keyboardBottom - 8);
+    CHECK(songEventCount == 8, "nach Stopp nichts mehr aufnehmen");
     {
-        KEvent *e = (KEvent *) MemLock(hSong);
-        CHECK(e[0].t == 0 && e[0].st == EV_ON && e[0].d1 == 52, "1. Ereignis e");
-        CHECK(e[1].st == EV_OFF && e[1].t == 500, "e los nach 500 ms (%u)", (unsigned) e[1].t);
-        CHECK(e[3].st == EV_PEDAL && e[3].d1 == 1, "Pedal aufgenommen");
-        CHECK(e[7].st == EV_OFF && e[7].d1 == 72, "beim Stopp losgelassen");
-        MemUnlock(hSong);
+        SongEvent *e = (SongEvent *) MemLock(songHandle);
+        CHECK(e[0].timeMs == 0 && e[0].eventType == EVENT_NOTE_ON && e[0].dataByte1 == 52, "1. Ereignis e");
+        CHECK(e[1].eventType == EVENT_NOTE_OFF && e[1].timeMs == 500, "e los nach 500 ms (%u)", (unsigned) e[1].timeMs);
+        CHECK(e[3].eventType == EVENT_PEDAL && e[3].dataByte1 == 1, "Pedal aufgenommen");
+        CHECK(e[7].eventType == EVENT_NOTE_OFF && e[7].dataByte1 == 72, "beim Stopp losgelassen");
+        MemUnlock(songHandle);
     }
     /* ---- speichern ---- */
     remove("out/TEST.MID");
@@ -468,32 +468,32 @@ int main(void)
         printf("TEST.MID: %ld Bytes\n", n);
     }
     /* ---- wieder laden und abspielen ---- */
-    SongClear();
+    ClearSong();
     strcpy(mockSelName, "TEST.MID");
     KProcessClass_MSG_KP_OPEN_MIDI();
-    CHECK(songMode == MODE_PLAY, "nach dem Laden wird gespielt");
-    CHECK(nEv == 8, "8 Ereignisse gelesen (%d)", nEv);
+    CHECK(songMode == SONG_PLAYING, "nach dem Laden wird gespielt");
+    CHECK(songEventCount == 8, "8 Ereignisse gelesen (%d)", songEventCount);
     {
-        KEvent *e = (KEvent *) MemLock(hSong);
-        CHECK(e[1].t >= 499 && e[1].t <= 501, "Zeit nach Speichern/Laden (%u)", (unsigned) e[1].t);
-        CHECK(e[3].st == EV_PEDAL && e[3].d1 == 1, "Pedal gelesen");
-        MemUnlock(hSong);
+        SongEvent *e = (SongEvent *) MemLock(songHandle);
+        CHECK(e[1].timeMs >= 499 && e[1].timeMs <= 501, "Zeit nach Speichern/Laden (%u)", (unsigned) e[1].timeMs);
+        CHECK(e[3].eventType == EVENT_PEDAL && e[3].dataByte1 == 1, "Pedal gelesen");
+        MemUnlock(songHandle);
     }
     capN = 0;
     run(20);
-    CHECK(keyState[52] == SRC_SONG, "Wiedergabe: e klingt");
+    CHECK(heldKeySources[52] == SOURCE_SONG, "Wiedergabe: e klingt");
     key(VC_F5 | (CS_CONTROL << 8), CF_FIRST_PRESS);
-    CHECK(songMode == MODE_PAUSE, "F5 = Pause");
+    CHECK(songMode == SONG_PAUSED, "F5 = Pause");
     key(VC_F5 | (CS_CONTROL << 8), CF_FIRST_PRESS);
-    CHECK(songMode == MODE_PLAY, "F5 = weiter");
+    CHECK(songMode == SONG_PLAYING, "F5 = weiter");
     run(2);
     snap("wiedergabe");
     run(60);
-    CHECK(pedSent, "Wiedergabe: Pedal");
+    CHECK(pedalStateSent, "Wiedergabe: Pedal");
     run(200);
-    CHECK(songMode == MODE_IDLE, "Wiedergabe zu Ende");
-    for (i = 0; i < 128; i++) CHECK(!keyState[i], "Taste %d haengt", i);
-    CHECK(!pedSent, "Pedal am Ende los");
+    CHECK(songMode == SONG_IDLE, "Wiedergabe zu Ende");
+    for (i = 0; i < 128; i++) CHECK(!heldKeySources[i], "Taste %d haengt", i);
+    CHECK(!pedalStateSent, "Pedal am Ende los");
     printf("Wiedergabe: %ld Abtastwerte, Pegel %.1f\n", capN, rms(0, capN));
     CHECK(rms(0, capN) > 5, "Wiedergabe hoerbar");
     quiet();
@@ -502,37 +502,37 @@ int main(void)
     writeMulti();
     strcpy(mockSelName, "MULTI.MID");
     KProcessClass_MSG_KP_OPEN_MIDI();
-    printf("MULTI.MID: %d Ereignisse, Klang %d\n", nEv, sInstr);
-    CHECK(sInstr == 3, "Programmwechsel -> Kirchenorgel");
+    printf("MULTI.MID: %d Ereignisse, Klang %d\n", songEventCount, currentInstrument);
+    CHECK(currentInstrument == 3, "Programmwechsel -> Kirchenorgel");
     {
-        static const struct { dword t; byte st, d1; } want[] = {
+        static const struct { dword timeMs; byte eventType, dataByte1; } want[] = {
             /* 96 Ticks = 500 ms, nach Tick 192 nur noch 250 ms */
-            { 0, EV_ON, 60 }, { 500, EV_OFF, 60 }, { 1000, EV_ON, 64 },
-            { 1000, EV_PEDAL, 1 }, { 1250, EV_OFF, 64 }, { 1250, EV_PEDAL, 0 },
-            { 1500, EV_ON, 67 }, { 1750, EV_OFF, 67 },
+            { 0, EVENT_NOTE_ON, 60 }, { 500, EVENT_NOTE_OFF, 60 }, { 1000, EVENT_NOTE_ON, 64 },
+            { 1000, EVENT_PEDAL, 1 }, { 1250, EVENT_NOTE_OFF, 64 }, { 1250, EVENT_PEDAL, 0 },
+            { 1500, EVENT_NOTE_ON, 67 }, { 1750, EVENT_NOTE_OFF, 67 },
         };
-        KEvent *e = (KEvent *) MemLock(hSong);
-        CHECK(nEv == 8, "MULTI: 8 Ereignisse (%d)", nEv);
-        for (i = 0; i < 8 && i < nEv; i++) {
-            CHECK(e[i].t == want[i].t && e[i].st == want[i].st && e[i].d1 == want[i].d1,
-                  "MULTI %d: %u %02x %d (Soll %u %02x %d)", i, (unsigned) e[i].t, e[i].st,
-                  e[i].d1, (unsigned) want[i].t, want[i].st, want[i].d1);
+        SongEvent *e = (SongEvent *) MemLock(songHandle);
+        CHECK(songEventCount == 8, "MULTI: 8 Ereignisse (%d)", songEventCount);
+        for (i = 0; i < 8 && i < songEventCount; i++) {
+            CHECK(e[i].timeMs == want[i].timeMs && e[i].eventType == want[i].eventType && e[i].dataByte1 == want[i].dataByte1,
+                  "MULTI %d: %u %02x %d (Soll %u %02x %d)", i, (unsigned) e[i].timeMs, e[i].eventType,
+                  e[i].dataByte1, (unsigned) want[i].timeMs, want[i].eventType, want[i].dataByte1);
         }
-        MemUnlock(hSong);
+        MemUnlock(songHandle);
     }
     /* Tempo 50 % */
     KContentClass_MSG_KL_SET_TEMPO(MakeWWFixed(50));
     KContentClass_MSG_KL_STOP();                /* Abspielen = von vorn */
     KContentClass_MSG_KL_PLAY();
     run(50);                                    /* 0,83 s bei halbem Tempo = 417 ms */
-    CHECK(keyState[60], "halbes Tempo: c' klingt noch");
+    CHECK(heldKeySources[60], "halbes Tempo: c' klingt noch");
     run(30);                                    /* 1,33 s = 667 ms */
-    CHECK(!keyState[60] && !keyState[64], "halbes Tempo: Pause");
+    CHECK(!heldKeySources[60] && !heldKeySources[64], "halbes Tempo: Pause");
     run(50);                                    /* 2,17 s = 1083 ms */
-    CHECK(keyState[64], "halbes Tempo: jetzt e'");
+    CHECK(heldKeySources[64], "halbes Tempo: jetzt e'");
     KContentClass_MSG_KL_SET_TEMPO(MakeWWFixed(100));
     KContentClass_MSG_KL_STOP();
-    for (i = 0; i < 128; i++) CHECK(!keyState[i], "Stopp: Taste %d haengt", i);
+    for (i = 0; i < 128; i++) CHECK(!heldKeySources[i], "Stopp: Taste %d haengt", i);
     quiet();
     /* mit mido erzeugte Datei (midi_check.py erzeuge) */
     {
@@ -541,64 +541,64 @@ int main(void)
             fclose(o);
             strcpy(mockSelName, "MIDO.MID");
             KProcessClass_MSG_KP_OPEN_MIDI();
-            CHECK(sInstr == 2, "MIDO: Programm 6 -> Cembalo (%d)", sInstr);
+            CHECK(currentInstrument == 2, "MIDO: Programm 6 -> Cembalo (%d)", currentInstrument);
             /* Stimmen: Kanal 3 (Cembalo, ohne Spurnamen) und Kanal 2 (Bass) */
-            printf("MIDO: Kanaele %04x, Namen '%s' '%s', Programme %d %d\n", chUsed,
-                   chName[1], chName[2], chProg[1], chProg[2]);
-            CHECK(chUsed == 0x0006, "MIDO: Kanaele 2 und 3 (%04x)", chUsed);
-            CHECK(strcmp(chName[1], "Bass") == 0 && chProg[1] == 32, "MIDO: Bass");
-            CHECK(chName[2][0] == 0 && chProg[2] == 6, "MIDO: Kanal 3 ohne Namen, Cembalo");
+            printf("MIDO: Kanaele %04x, Namen '%s' '%s', Programme %d %d\n", usedChannelMask,
+                   channelName[1], channelName[2], channelProgram[1], channelProgram[2]);
+            CHECK(usedChannelMask == 0x0006, "MIDO: Kanaele 2 und 3 (%04x)", usedChannelMask);
+            CHECK(strcmp(channelName[1], "Bass") == 0 && channelProgram[1] == 32, "MIDO: Bass");
+            CHECK(channelName[2][0] == 0 && channelProgram[2] == 6, "MIDO: Kanal 3 ohne Namen, Cembalo");
             {
                 char lb[48];
-                VoiceLabel(lb, 2);
+                BuildVoiceLabel(lb, 2);
                 CHECK(strcmp(lb, "3 Cembalo") == 0, "Kachelname '%s'", lb);
-                VoiceLabel(lb, 1);
+                BuildVoiceLabel(lb, 1);
                 CHECK(strcmp(lb, "2 Bass") == 0, "Kachelname '%s'", lb);
             }
             /* Uebersicht einblenden, Wiedergabe laeuft */
             KContentClass_MSG_KL_SET_SHOW(SHOW_STAFF | SHOW_NAMES | SHOW_VOICES);
             run(20);
-            CHECK(chOn[1] == 1 && chOn[2] == 1, "beide Stimmen klingen (%d %d)", chOn[1], chOn[2]);
-            CHECK(songCh[36] == 1 && songCh[60] == 2, "Tasten kennen ihre Stimme");
-            CHECK(LitColor(36, FALSE) == CL_CH + 1 && LitColor(60, FALSE) == CL_CH + 2, "Stimmenfarben");
+            CHECK(channelNoteCount[1] == 1 && channelNoteCount[2] == 1, "beide Stimmen klingen (%d %d)", channelNoteCount[1], channelNoteCount[2]);
+            CHECK(songNoteChannel[36] == 1 && songNoteChannel[60] == 2, "Tasten kennen ihre Stimme");
+            CHECK(LitKeyColor(36, FALSE) == COLOR_CHANNEL + 1 && LitKeyColor(60, FALSE) == COLOR_CHANNEL + 2, "Stimmenfarben");
             snap("stimmen");
             /* Klick auf die Kachel "2 Bass" (erste Kachel) schaltet sie stumm */
             {
                 sword x0, y0, x1, y1;
-                TileRect(0, &x0, &y0, &x1, &y1);
+                VoiceTileRect(0, &x0, &y0, &x1, &y1);
                 mouse(0, (x0 + x1) / 2, (y0 + y1) / 2);
                 mouse(2, (x0 + x1) / 2, (y0 + y1) / 2);
             }
-            CHECK(chMute == 0x0002 && !keyState[36], "Bass stumm, Ton aus");
-            CHECK(keyState[60] || keyState[64], "Cembalo spielt weiter");
+            CHECK(mutedChannelMask == 0x0002 && !heldKeySources[36], "Bass stumm, Ton aus");
+            CHECK(heldKeySources[60] || heldKeySources[64], "Cembalo spielt weiter");
             run(100);
-            for (i = 30; i < 48; i++) CHECK(!keyState[i], "stummer Bass spielt Taste %d", i);
+            for (i = 30; i < 48; i++) CHECK(!heldKeySources[i], "stummer Bass spielt Taste %d", i);
             snap("stimmen-bass-aus");
             /* Pause und weiter */
             KContentClass_MSG_KL_PLAY();
-            CHECK(songMode == MODE_PAUSE, "Pause");
-            for (i = 0; i < 128; i++) CHECK(!keyState[i], "Pause: Taste %d haengt", i);
-            k = playPos;
+            CHECK(songMode == SONG_PAUSED, "Pause");
+            for (i = 0; i < 128; i++) CHECK(!heldKeySources[i], "Pause: Taste %d haengt", i);
+            k = playbackEventIndex;
             run(120);
-            CHECK(playPos == k && playBtnPause == FALSE, "in der Pause steht alles");
+            CHECK(playbackEventIndex == k && playButtonShowsPause == FALSE, "in der Pause steht alles");
             snap("pause");
             KContentClass_MSG_KL_PLAY();
-            CHECK(songMode == MODE_PLAY && playBtnPause, "weiter");
+            CHECK(songMode == SONG_PLAYING && playButtonShowsPause, "weiter");
             run(40);
-            CHECK(playPos > k, "spielt weiter ab der Stelle");
+            CHECK(playbackEventIndex > k, "spielt weiter ab der Stelle");
             /* Alle Stimmen einschalten */
             KContentClass_MSG_KL_ALL_VOICES();
-            CHECK(chMute == 0, "alle Stimmen an");
+            CHECK(mutedChannelMask == 0, "alle Stimmen an");
             /* gespeichert werden die Kanaele mit */
             KContentClass_MSG_KL_STOP();
-            CHECK(songMode == MODE_IDLE && !playBtnPause, "Stopp");
+            CHECK(songMode == SONG_IDLE && !playButtonShowsPause, "Stopp");
             remove("out/KANAL.MID");
             strcpy(mockSaveName, "KANAL.MID");
             KProcessClass_MSG_KP_SAVE_MIDI();
             strcpy(mockSelName, "KANAL.MID");
             KProcessClass_MSG_KP_OPEN_MIDI();
-            CHECK(chUsed == 0x0006 && chProg[1] == 32 && chProg[2] == 6,
-                  "KANAL.MID: Kanaele und Programme (%04x %d %d)", chUsed, chProg[1], chProg[2]);
+            CHECK(usedChannelMask == 0x0006 && channelProgram[1] == 32 && channelProgram[2] == 6,
+                  "KANAL.MID: Kanaele und Programme (%04x %d %d)", usedChannelMask, channelProgram[1], channelProgram[2]);
             KContentClass_MSG_KL_SET_SHOW(SHOW_STAFF | SHOW_NAMES);
             KContentClass_MSG_KL_STOP();
             strcpy(mockSelName, "MIDO.MID");
@@ -606,9 +606,9 @@ int main(void)
             KContentClass_MSG_KL_STOP();
             o = fopen("out/mido_events.txt", "w");
             {
-                KEvent *e = (KEvent *) MemLock(hSong);
-                for (i = 0; i < nEv; i++) fprintf(o, "%u 0x%02x %d\n", (unsigned) e[i].t, e[i].st, e[i].d1);
-                MemUnlock(hSong);
+                SongEvent *e = (SongEvent *) MemLock(songHandle);
+                for (i = 0; i < songEventCount; i++) fprintf(o, "%u 0x%02x %d\n", (unsigned) e[i].timeMs, e[i].eventType, e[i].dataByte1);
+                MemUnlock(songHandle);
             }
             fclose(o);
             quiet();
@@ -622,17 +622,17 @@ int main(void)
             dlgCount = 0;
             strcpy(mockSelName, "EXTRA.MID");
             KProcessClass_MSG_KP_OPEN_MIDI();
-            printf("EXTRA.MID: %d Ereignisse, %u s, Klang %d, Meldungen %d\n", nEv,
-                   nEv ? (unsigned) (((KEvent *) memTab[hSong])[nEv - 1].t / 1000) : 0, sInstr, dlgCount);
-            CHECK(nEv > 0 && songMode == MODE_PLAY, "EXTRA.MID spielt");
+            printf("EXTRA.MID: %d Ereignisse, %u s, Klang %d, Meldungen %d\n", songEventCount,
+                   songEventCount ? (unsigned) (((SongEvent *) memTab[songHandle])[songEventCount - 1].timeMs / 1000) : 0, currentInstrument, dlgCount);
+            CHECK(songEventCount > 0 && songMode == SONG_PLAYING, "EXTRA.MID spielt");
             run(600);
             snap("extra");
             KContentClass_MSG_KL_STOP();
             o = fopen("out/extra_events.txt", "w");
             {
-                KEvent *e = (KEvent *) MemLock(hSong);
-                for (i = 0; i < nEv; i++) fprintf(o, "%u 0x%02x %d\n", (unsigned) e[i].t, e[i].st, e[i].d1);
-                MemUnlock(hSong);
+                SongEvent *e = (SongEvent *) MemLock(songHandle);
+                for (i = 0; i < songEventCount; i++) fprintf(o, "%u 0x%02x %d\n", (unsigned) e[i].timeMs, e[i].eventType, e[i].dataByte1);
+                MemUnlock(songHandle);
             }
             fclose(o);
             quiet();
@@ -642,7 +642,7 @@ int main(void)
     dlgCount = 0;
     strcpy(mockSelName, "KAPUTT.MID");
     KProcessClass_MSG_KP_OPEN_MIDI();
-    CHECK(dlgCount == 1 && nEv == 0 && songMode == MODE_IDLE, "kaputte Datei gemeldet");
+    CHECK(dlgCount == 1 && songEventCount == 0 && songMode == SONG_IDLE, "kaputte Datei gemeldet");
     strcpy(mockSelName, "GIBTSNICHT.MID");
     KProcessClass_MSG_KP_OPEN_MIDI();
     CHECK(dlgCount == 2, "fehlende Datei gemeldet");
@@ -650,40 +650,40 @@ int main(void)
     CHECK(dlgCount == 3, "ohne Aufnahme: Hinweis");
 
     /* ---- Bilder ---- */
-    instr(0);
+    chooseInstrument(0);
     resize(616, 300);
-    memset(keyState, 0, sizeof keyState);
-    keyState[60] = keyState[64] = keyState[67] = SRC_MOUSE;
-    keyState[48] = SRC_KBD;
+    memset(heldKeySources, 0, sizeof heldKeySources);
+    heldKeySources[60] = heldKeySources[64] = heldKeySources[67] = SOURCE_MOUSE;
+    heldKeySources[48] = SOURCE_KEYBOARD;
     snap("c-dur");
-    sRgb = 0;
+    trueColorActive = 0;
     snap("c-dur-16farben");
-    sRgb = 1;
-    memset(keyState, 0, sizeof keyState);
-    keyState[55] = keyState[59] = keyState[62] = keyState[65] = SRC_SONG;
-    keyState[43] = SRC_SONG;
+    trueColorActive = 1;
+    memset(heldKeySources, 0, sizeof heldKeySources);
+    heldKeySources[55] = heldKeySources[59] = heldKeySources[62] = heldKeySources[65] = SOURCE_SONG;
+    heldKeySources[43] = SOURCE_SONG;
     snap("g7-wiedergabe");
     /* grosser Bildschirm, alle 88 Tasten, Regenbogen */
-    KContentClass_MSG_KL_SET_RANGE(RG_88);
-    KContentClass_MSG_KL_SET_LIGHT(LIGHT_RAIN);
+    KContentClass_MSG_KL_SET_RANGE(RANGE_88_KEYS);
+    KContentClass_MSG_KL_SET_LIGHT(LIGHT_RAINBOW);
     resize(1272, 860);
-    memset(keyState, 0, sizeof keyState);
-    keyState[21] = keyState[36] = keyState[61] = keyState[63] = keyState[66] = SRC_KBD;
-    keyState[70] = keyState[97] = keyState[108] = SRC_SONG;
+    memset(heldKeySources, 0, sizeof heldKeySources);
+    heldKeySources[21] = heldKeySources[36] = heldKeySources[61] = heldKeySources[63] = heldKeySources[66] = SOURCE_KEYBOARD;
+    heldKeySources[70] = heldKeySources[97] = heldKeySources[108] = SOURCE_SONG;
     snap("88-tasten-vollbild");
-    mouse(0, whiteMid(60), kY1 - 20);
-    CHECK(keyState[60] & SRC_MOUSE, "88 Tasten: c'");
+    mouse(0, whiteMid(60), keyboardBottom - 20);
+    CHECK(heldKeySources[60] & SOURCE_MOUSE, "88 Tasten: c'");
     mouse(2, 0, 0);
-    KContentClass_MSG_KL_SET_LIGHT(LIGHT_SRC);
+    KContentClass_MSG_KL_SET_LIGHT(LIGHT_BY_SOURCE);
     /* 2 Oktaven gross, ohne Notennamen */
-    KContentClass_MSG_KL_SET_RANGE(RG_2);
+    KContentClass_MSG_KL_SET_RANGE(RANGE_2_OCTAVES);
     resize(1000, 560);
-    memset(keyState, 0, sizeof keyState);
-    keyState[57] = keyState[60] = keyState[64] = SRC_MOUSE;
+    memset(heldKeySources, 0, sizeof heldKeySources);
+    heldKeySources[57] = heldKeySources[60] = heldKeySources[64] = SOURCE_MOUSE;
     snap("2-oktaven");
-    CHECK(lo == 48 && hi == 72, "2 Oktaven: c..c'' (%d..%d)", lo, hi);
+    CHECK(lowestVisibleNote == 48 && highestVisibleNote == 72, "2 Oktaven: c..c'' (%d..%d)", lowestVisibleNote, highestVisibleNote);
     key(VC_RIGHT | (CS_CONTROL << 8), CF_FIRST_PRESS);
-    CHECK(lo == 60 && hi == 84, "2 Oktaven folgen der Spiellage (%d..%d)", lo, hi);
+    CHECK(lowestVisibleNote == 60 && highestVisibleNote == 84, "2 Oktaven folgen der Spiellage (%d..%d)", lowestVisibleNote, highestVisibleNote);
     key(VC_LEFT | (CS_CONTROL << 8), CF_FIRST_PRESS);
     KContentClass_MSG_KL_SET_SHOW(SHOW_STAFF);
     snap("ohne-namen");
@@ -691,13 +691,13 @@ int main(void)
     resize(500, 200);
     snap("nur-tastatur");
     KContentClass_MSG_KL_SET_SHOW(SHOW_STAFF | SHOW_NAMES);
-    KContentClass_MSG_KL_SET_RANGE(RG_4);
+    KContentClass_MSG_KL_SET_RANGE(RANGE_4_OCTAVES);
     /* kleinstes Fenster */
     resize(300, 140);
     snap("klein");
     resize(616, 300);
-    memset(keyState, 0, sizeof keyState);
-    keyState[60] = keyState[61] = keyState[62] = keyState[63] = SRC_KBD;
+    memset(heldKeySources, 0, sizeof heldKeySources);
+    heldKeySources[60] = heldKeySources[61] = heldKeySources[62] = heldKeySources[63] = SOURCE_KEYBOARD;
     snap("cluster");
 
     printf(fails ? "\n%d FEHLER\n" : "\nalles in Ordnung\n", fails);

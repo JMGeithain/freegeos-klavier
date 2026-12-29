@@ -1,17 +1,17 @@
 /* Erzeugt von tools/gen_data.py - nicht von Hand aendern. */
 
-#define NINSTR 12
-#define NH 24
-#define NCLEFG 121
-#define NCLEFF 77
+#define INSTRUMENT_COUNT 12
+#define HARMONIC_COUNT 24
+#define TREBLE_CLEF_POINT_COUNT 121
+#define BASS_CLEF_POINT_COUNT 77
 
-static const dword incTab[12] = {
+static const dword phaseStepTable[12] = {
     1630727614UL, 1727695724UL, 1830429858UL, 1939272882UL,
     2054588048UL, 2176760211UL, 2306197109UL, 2443330725UL,
     2588618730UL, 2742546010UL, 2905626283UL, 3078403812UL,
 };
 
-static const word freq10[109] = {
+static const word frequencyTenthsTable[109] = {
        82,    87,    92,    97,   103,   109,   116,   122,   130,   138,   146,   154,
       164,   173,   184,   194,   206,   218,   231,   245,   260,   275,   291,   309,
       327,   346,   367,   389,   412,   437,   462,   490,   519,   550,   583,   617,
@@ -24,7 +24,7 @@ static const word freq10[109] = {
     41860,
 };
 
-static const sword sin256[256] = {
+static const sword sineTable256[256] = {
         0,   101,   201,   301,   401,   501,   601,   700,   799,   897,   995,  1092,
      1189,  1285,  1380,  1474,  1567,  1660,  1751,  1842,  1931,  2019,  2106,  2191,
      2276,  2359,  2440,  2520,  2598,  2675,  2751,  2824,  2896,  2967,  3035,  3102,
@@ -49,7 +49,7 @@ static const sword sin256[256] = {
      -401,  -301,  -201,  -101,
 };
 
-static const byte clipTab[512] = {
+static const byte softClipTable[512] = {
       0,   2,   4,   6,   9,  11,  13,  15,  17,  19,  21,  23,  25,  28,  30,  32,
      34,  36,  38,  40,  41,  43,  45,  47,  49,  51,  53,  54,  56,  58,  60,  61,
      63,  64,  66,  68,  69,  71,  72,  74,  75,  76,  78,  79,  80,  82,  83,  84,
@@ -84,7 +84,7 @@ static const byte clipTab[512] = {
     127, 127, 127, 127, 127, 127, 127, 127, 127, 127, 127, 127, 127, 127, 127, 127,
 };
 
-static const byte harmA[NINSTR][NH] = {
+static const byte attackHarmonics[INSTRUMENT_COUNT][HARMONIC_COUNT] = {
     { 255, 255, 248, 216, 172, 122, 70, 21, 21, 53, 74, 82, 79, 66, 47, 23, 1, 23, 40, 50, 53, 49, 38, 24 },
     { 255, 70, 30, 0, 0, 0, 90, 60, 30, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 },
     { 255, 255, 255, 255, 255, 255, 255, 255, 191, 100, 10, 74, 147, 203, 241, 255, 254, 231, 192, 140, 79, 14, 49, 105 },
@@ -99,7 +99,7 @@ static const byte harmA[NINSTR][NH] = {
     { 255, 104, 61, 42, 31, 25, 20, 17, 15, 13, 11, 10, 9, 8, 8, 7, 6, 6, 6, 5, 5, 5, 4, 4 },
 };
 
-static const byte harmB[NINSTR][NH] = {
+static const byte sustainHarmonics[INSTRUMENT_COUNT][HARMONIC_COUNT] = {
     { 255, 140, 60, 30, 14, 8, 4, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 },
     { 255, 40, 10, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 },
     { 255, 255, 255, 237, 212, 181, 146, 108, 71, 36, 3, 24, 46, 62, 71, 74, 71, 63, 51, 36, 20, 4, 12, 25 },
@@ -117,7 +117,7 @@ static const byte harmB[NINSTR][NH] = {
 /* Anstieg, Abfall 1, Stufe, Abfall 2, Ausklang, Blende, Staffel,
  * Anschlag->Laut, Anschlag->Hell, Schwebung, Tremolo-Tiefe,
  * Tremolo-Schritt, Oktavlage, Pegel */
-static const InstrDef instTab[NINSTR] = {
+static const InstrumentDefinition instrumentTable[INSTRUMENT_COUNT] = {
     { 2147418112UL, 805, 55, 41, 1396, 203, 60, 100, 80, 0, 0, 0, 0, 118 },   /* Fluegel */
     { 2147418112UL, 472, 70, 57, 1122, 628, 40, 90, 90, 0, 18, 856, 0, 118 },   /* E-Piano */
     { 2147418112UL, 2294, 70, 71, 3833, 316, 70, 12, 10, 0, 0, 0, 0, 100 },   /* Cembalo */
@@ -132,7 +132,7 @@ static const InstrDef instTab[NINSTR] = {
     { 2147418112UL, 4426, 65, 95, 219, 805, 60, 90, 70, 0, 0, 0, 0, 118 },   /* Harfe */
 };
 
-static const sbyte clefG[121][2] = {
+static const sbyte trebleClefPoints[121][2] = {
     {  30,   0}, {  33,  16}, {  32,  18}, {  32,  21}, {  27,  26}, {  25,  27}, {  16,  27}, {  14,  26},
     {  10,  22}, {   9,  20}, {   9,  16}, {  12,  11}, {  14,  10}, {  17,  10}, {  19,  11}, {  22,  14},
     {  22,  19}, {  20,  21}, {  15,  23}, {  16,  24}, {  18,  25}, {  24,  25}, {  28,  23}, {  30,  19},
@@ -151,7 +151,7 @@ static const sbyte clefG[121][2] = {
     {  30,   0},
 };
 
-static const sbyte clefF[77][2] = {
+static const sbyte bassClefPoints[77][2] = {
     {  46, -66}, {  48, -66}, {  49, -64}, {  50, -64}, {  50, -61}, {  49, -59}, {  47, -58}, {  44, -58},
     {  42, -61}, {  42, -64}, {  44, -66}, {  46, -66}, {  50, -44}, {  50, -44}, {  50, -42}, {  49, -42},
     {  48, -40}, {  44, -40}, {  42, -42}, {  42, -46}, {  43, -46}, {  43, -47}, {  45, -48}, {  48, -48},
@@ -164,7 +164,7 @@ static const sbyte clefF[77][2] = {
     {   7, -67}, {  10, -69}, {  16, -71}, {  20, -71}, {  46, -66},
 };
 
-static const byte gmMap[128] = {
+static const byte generalMidiMap[128] = {
      0,  0,  0,  0,  1,  1,  2,  2,  7,  7,  9,  8,  8,  8,  7,  0,
      4,  4,  4,  3,  5,  6,  6,  6, 11, 11, 11, 11, 11, 11, 11, 11,
      0,  0,  0,  0,  0,  0,  0,  0, 10, 10, 10, 10, 10, 10, 11, 10,
