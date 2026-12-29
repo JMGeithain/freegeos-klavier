@@ -1,4 +1,4 @@
-KLAVIER 1.0 FöR FREEGEOS
+KLAVIER 1.0.3 FöR FREEGEOS
 ========================
 
 Mehrstimmiges Tasteninstrument mit zwîlf KlÑngen: FlÅgel, E-Piano,
@@ -11,7 +11,9 @@ MIDI-Dateien.
 INSTALLATION
   klavier.geo (oder klavierec.geo, die FehlerprÅf-Version) in den
   Ordner WORLD der FreeGEOS-Installation kopieren, FreeGEOS starten und
-  im GeoManager "Klavier" îffnen.
+  im GeoManager "Klavier" îffnen. Nur eine der beiden Fassungen darf
+  in WORLD liegen (gleicher Token KLAV). Die Hilfedatei KLAVH.000
+  ("Klavier Hilfe") gehîrt nach USERDATA\HELP.
   FÅr den vollen Klang: Soundkarte mit Sample-Wiedergabe (DOSBox: Sound
   Blaster 16) und genug Rechenzeit (DOSBox cycles=max). Ohne sie spielt
   der FM-Synthesizer bzw. PC-Lautsprecher (MenÅ Klang).
@@ -64,4 +66,12 @@ KENNUNG
   Token KLAV, Hersteller-ID 16506
   Einstellungen in GEOS.INI, Abschnitt [Klavier]
 
+Programmiert mit Hilfe von KI (Muse, ChatGPT und Claude)
 2026 (c) Johannes Mîller, Syhra - Apache-Lizenz 2.0
+
+1.0.1: F1 îffnet die Hilfe Åber die OberflÑche (Inhaltsverzeichnis,
+wie der Fragezeichen-Knopf) statt sie selbst auszulîsen.
+1.0.2: Sprechende Variablennamen im ganzen Programm (z. B.
+currentInstrument statt sInstr, heldKeySources statt keyState),
+Verhalten unverÑndert; Hilfe wie in 1.0.1. Regeln und Glossar in
+ARCHITEKTUR.md.
