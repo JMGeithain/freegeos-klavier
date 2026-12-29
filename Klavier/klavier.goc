@@ -1,6 +1,6 @@
 /***********************************************************************
  *
- *  PROJEKT:   Klavier 1.0.3 fuer FreeGEOS
+ *  PROJEKT:   Klavier 1.0.6 fuer FreeGEOS
  *  DATEI:     klavier.goc
  *
  *  Mehrstimmiges Tasteninstrument: Fluegel, E-Piano, Cembalo, Kirchen-
@@ -447,7 +447,7 @@ typedef struct {
     HINT_CENTER_CHILDREN_HORIZONTALLY;
 }
 @object GenGlyphClass KAboutLine1 = { GI_visMoniker = "Klavier"; }
-@object GenGlyphClass KAboutLine2 = { GI_visMoniker = "Version 1.0.3"; }
+@object GenGlyphClass KAboutLine2 = { GI_visMoniker = "Version 1.0.6"; }
 @object GenGlyphClass KAboutLogoGlyph = { GI_visMoniker = list { @MAboutLogo }; }
 @object GenGlyphClass KAboutLine4 = { GI_visMoniker = "2026 \251 by M\232llerjaner"; }
 @object GenGlyphClass KAboutLine5 = { GI_visMoniker = "Johannes M\232ller, Syhra"; }
@@ -699,7 +699,7 @@ typedef struct {
     GIGI_applyMsg = MSG_KL_SET_LIGHT;
 }
 @object GenItemClass KLightSrc = {
-    GI_visMoniker = 'b', "Tasten leuchten blau (Wiedergabe in Stimmenfarben)";
+    GI_visMoniker = 'b', "Tasten leuchten blau";
     GII_identifier = LIGHT_BY_SOURCE;
 }
 @object GenItemClass KLightRain = {
@@ -2560,6 +2560,7 @@ static byte    songNoteChannel[128];
 static byte    channelNoteCount[16];
 static word    songPedalChannelMask;
 static Boolean voicesNeedRedraw;
+static word    dirtyVoiceLampMask;      /* nur diese Lampen neu zeichnen (1.0.4) */
 static Boolean playButtonShowsPause;
 
 /* Stimmen-Uebersicht (ComputeLayout): Streifen von voicesPanelTop mit Hoehe voicesPanelHeight unter
@@ -2638,8 +2639,8 @@ static const byte colorTable[55][4] = {
     {  8, 0x4A, 0x4A, 0x50 },   /* schwarze Taste vorn */
     { 11, 0x72, 0xCA, 0xFF },   /* leuchtet: gespielt */
     {  9, 0x26, 0x7E, 0xE8 },   /* ... dunkel */
-    { 10, 0x90, 0xE6, 0x7A },   /* leuchtet: Wiedergabe */
-    {  2, 0x2E, 0x9E, 0x3E },   /* ... dunkel */
+    {  9, 0x2E, 0x7C, 0xF6 },   /* leuchtet: Wiedergabe, echt blau (1.0.4) */
+    {  1, 0x17, 0x46, 0xB8 },   /* ... dunkel, echt blau */
     { 12, 0xEA, 0x34, 0x34 },   /* Aufnahme */
     {  8, 0x8E, 0x88, 0x7E },   /* Tastenbeschriftung */
     {  1, 0x1E, 0x2E, 0x6E },   /* Akkordname */
@@ -2814,15 +2815,17 @@ IsBlackKey(byte note)
 
 /* Leuchtfarbe einer Taste (dark = schwarze Taste) */
 /* Leuchtfarbe einer gehaltenen Taste: Regenbogen je Tonklasse,
- * sonst blau fuer eigenes Spiel und gruen fuer Wiedergabe; darkVariant
+ * sonst blau fuer eigenes Spiel und echt blau fuer Wiedergabe; darkVariant
  * waehlt die dunklere Stufe (schwarze Taste bzw. Vorderkante). */
 static byte
 LitKeyColor(byte note, Boolean darkVariant)
 {
     if (lightMode == LIGHT_RAINBOW) return COLOR_RAINBOW + note % 12;
     if (heldKeySources[note] & (SOURCE_MOUSE | SOURCE_KEYBOARD)) return darkVariant ? COLOR_LIVE_DARK : COLOR_LIVE;
-    /* Wiedergabe: Farbe der Stimme (Kanal), die die Taste spielt */
-    return (byte) ((darkVariant ? COLOR_CHANNEL_DARK : COLOR_CHANNEL) + (songNoteChannel[note] & 7));
+    /* Wiedergabe: echt blau (1.0.4). Die Stimmenfarben bleiben den
+     * Lampen der Stimmen-Uebersicht vorbehalten; vorher leuchtete
+     * Kanal 1 gruen, obwohl das Menue Blau versprach. */
+    return darkVariant ? COLOR_SONG_DARK : COLOR_SONG;
 }
 
 /* Schwarze Taste note zeichnen, falls sie voll sichtbar ist (nicht am
@@ -2848,23 +2851,61 @@ PaintBlack(byte note)
 
 /* Weisse Taste note zeichnen: Flaeche bis zur Vorderkante (frontHeight unten),
  * linke Fuge als Linie und bei c-Tasten der Name, wenn die Taste
- * breit genug ist (ab 13 Bildpunkten; Schrift 7..13 Punkt). */
+ * breit genug ist (ab 13 Bildpunkten; Schrift 7..13 Punkt).
+ * avoidBlackKeys = TRUE beim Nachzeichnen einer einzelnen Taste
+ * (1.0.6): Dann werden nur die sichtbaren Teile gefuellt - oben
+ * zwischen den Nachbar-Schwarzen, darunter die volle Breite. Die
+ * schwarzen Tasten werden gar nicht erst uebermalt, darum flackert
+ * nichts und es braucht keinen Bild-Puffer. Der Vollbild-Puffer aus
+ * 1.0.5 (24-Bit-HugeBitmap der ganzen Flaeche, je Note mehrfach
+ * ausgegeben) machte die Wiedergabe auf Johannes' System zu langsam
+ * und stockend. Beim vollen Zeichnen (PaintKeys) malt PaintWhite
+ * wie bisher die ganze Taste, die Schwarzen kommen danach darueber. */
 static void
-PaintWhite(byte note)
+PaintWhite(byte note, Boolean avoidBlackKeys)
 {
     sword whiteKeyIndex = (sword) (WhiteKeyNumber(note) - WhiteKeyNumber(lowestVisibleNote));
     sword left = WhiteKeyX(whiteKeyIndex), right = WhiteKeyX(whiteKeyIndex + 1), frontHeight;
+    sword blackBottom, upperLeft, upperRight, centerX;
     Boolean isLit = heldKeySources[note] != 0;
     char  nameBuffer[12];
     word  fontSize;
 
     frontHeight = (keyboardBottom - keyboardTop) / 16 + 2;
+    blackBottom = keyboardTop + blackKeyHeight;
+    upperLeft = left;
+    upperRight = right;
+    if (avoidBlackKeys) {
+        /* Sichtbares Fenster oben: linke Nachbar-Schwarze deckt den
+         * linken Teil, rechte den rechten Teil der weissen Taste. */
+        if (note > lowestVisibleNote && IsBlackKey(note - 1)) {
+            centerX = WhiteKeyX(whiteKeyIndex);
+            upperLeft = centerX - blackKeyWidth / 2 + blackKeyWidth;
+        }
+        if (note < highestVisibleNote && IsBlackKey(note + 1)) {
+            centerX = WhiteKeyX(whiteKeyIndex + 1);
+            upperRight = centerX - blackKeyWidth / 2;
+        }
+        if (upperLeft < left) upperLeft = left;
+        if (upperRight > right) upperRight = right;
+    }
     SetAreaColor(isLit ? LitKeyColor(note, FALSE) : COLOR_WHITE_KEY);
-    GrFillRect(currentGState, left, keyboardTop, right, keyboardBottom - frontHeight);
+    if (avoidBlackKeys) {
+        /* Oben nur zwischen den Schwarzen, unten volle Breite. */
+        if (upperRight > upperLeft)
+            GrFillRect(currentGState, upperLeft, keyboardTop, upperRight,
+                       blackBottom < keyboardBottom - frontHeight ? blackBottom : keyboardBottom - frontHeight);
+        if (blackBottom < keyboardBottom - frontHeight)
+            GrFillRect(currentGState, left, blackBottom, right, keyboardBottom - frontHeight);
+    } else {
+        GrFillRect(currentGState, left, keyboardTop, right, keyboardBottom - frontHeight);
+    }
     SetAreaColor(isLit ? LitKeyColor(note, TRUE) : COLOR_WHITE_KEY_SHADE);
     GrFillRect(currentGState, left, keyboardBottom - frontHeight, right, keyboardBottom);
     SetLineColor(COLOR_KEY_LINE);
-    GrDrawLine(currentGState, left, keyboardTop, left, keyboardBottom - 1);
+    /* Fuge links: oben nur, wenn dort keine Schwarze darueber liegt. */
+    GrDrawLine(currentGState, left, avoidBlackKeys && upperLeft > left ? blackBottom : keyboardTop,
+               left, keyboardBottom - 1);
     /* c-Tasten beschriften */
     if (note % 12 == 0 && right - left >= 13) {
         fontSize = (word) ((right - left) / 2);
@@ -2877,9 +2918,11 @@ PaintWhite(byte note)
     }
 }
 
-/* Eine Taste neu zeichnen (fuer FlushDirtyDrawing): schwarze direkt, weisse
- * plus die Nachbar-Schwarzen, weil diese ueber ihr liegen und sonst
- * von der weissen Flaeche uebermalt wuerden. */
+/* Eine Taste neu zeichnen (fuer FlushDirtyDrawing): schwarze direkt,
+ * weisse nur in ihren sichtbaren Teilen (1.0.6). Die Nachbar-
+ * Schwarzen bleiben stehen, statt erst uebermalt und dann neu
+ * gemalt zu werden - das war das Flackern, und ohne Puffer bleibt
+ * die Wiedergabe im Tempo. */
 static void
 PaintKey(byte note)
 {
@@ -2888,9 +2931,7 @@ PaintKey(byte note)
         PaintBlack(note);
         return;
     }
-    PaintWhite(note);
-    if (note > lowestVisibleNote && IsBlackKey(note - 1)) PaintBlack(note - 1);
-    if (note < highestVisibleNote && IsBlackKey(note + 1)) PaintBlack(note + 1);
+    PaintWhite(note, TRUE);
 }
 
 /* Ganze Tastatur zeichnen: erst alle weissen, dann die rechte
@@ -2900,7 +2941,7 @@ PaintKeys(void)
 {
     byte note;
 
-    for (note = lowestVisibleNote; note <= highestVisibleNote; note++) if (!IsBlackKey(note)) PaintWhite(note);
+    for (note = lowestVisibleNote; note <= highestVisibleNote; note++) if (!IsBlackKey(note)) PaintWhite(note, FALSE);
     SetLineColor(COLOR_KEY_LINE);
     GrDrawLine(currentGState, keyboardLeft + keyboardWidth, keyboardTop, keyboardLeft + keyboardWidth, keyboardBottom - 1);
     for (note = lowestVisibleNote + 1; note < highestVisibleNote; note++) if (IsBlackKey(note)) PaintBlack(note);
@@ -3472,6 +3513,41 @@ VoiceTileRect(word tileIndex, sword *left, sword *top, sword *right, sword *bott
     *bottom = *top + voiceTileHeight - 3;
 }
 
+/* Nur die Lampe einer Stimme zeichnen (1.0.4): Beim Abspielen
+ * wechselt nur sie hell/dunkel. Vorher malte PaintVoices bei jedem
+ * An- und Ausklang die ganze Leiste samt Kacheln und Namen neu -
+ * das flackerte auf Johannes' System. Jetzt wird nur die geaenderte
+ * Ellipse uebermalt, der Rest bleibt stehen. */
+static void
+PaintVoiceLamp(word channel, word tileIndex)
+{
+    sword left, top, right, bottom, lampRadius;
+    Boolean isMuted = (mutedChannelMask & (1 << channel)) != 0;
+
+    VoiceTileRect(tileIndex, &left, &top, &right, &bottom);
+    lampRadius = (bottom - top) / 2 - 2;
+    if (lampRadius < 3) lampRadius = 3;
+    SetAreaColor(isMuted ? COLOR_TILE_OFF : (byte) ((channelNoteCount[channel] ? COLOR_CHANNEL : COLOR_CHANNEL_DARK) + (channel & 7)));
+    GrFillEllipse(currentGState, left + 4, (top + bottom) / 2 - lampRadius, left + 4 + 2 * lampRadius, (top + bottom) / 2 + lampRadius);
+    SetLineColor(isMuted ? COLOR_TILE_OFF_TEXT : COLOR_INK);
+    GrDrawEllipse(currentGState, left + 4, (top + bottom) / 2 - lampRadius, left + 4 + 2 * lampRadius, (top + bottom) / 2 + lampRadius);
+}
+
+/* Nur die Lampen der in dirtyVoiceLampMask gemerkten Stimmen
+ * nachzeichnen; Kacheln, Namen und Hintergrund bleiben stehen. */
+static void
+PaintDirtyVoiceLamps(void)
+{
+    word channel, tileIndex = 0;
+
+    if (!voicesPanelHeight || !usedChannelMask) return;
+    for (channel = 0; channel < 16; channel++) {
+        if (!(usedChannelMask & (1 << channel))) continue;
+        if (dirtyVoiceLampMask & (1 << channel)) PaintVoiceLamp(channel, tileIndex);
+        tileIndex++;
+    }
+}
+
 /* Stimmen-Uebersicht: je benutztem Kanal eine Kachel mit Lampe in der
  * Stimmenfarbe (hell = klingt gerade), Name, bei stummer Stimme grau
  * und durchgestrichen mit "aus". Ohne Lied ein Hinweis. */
@@ -3497,17 +3573,15 @@ PaintVoices(void)
     }
     for (channel = 0; channel < 16; channel++) {
         if (!(usedChannelMask & (1 << channel))) continue;
-        VoiceTileRect(tileIndex++, &left, &top, &right, &bottom);
+        VoiceTileRect(tileIndex, &left, &top, &right, &bottom);
         isMuted = (mutedChannelMask & (1 << channel)) != 0;
         SetAreaColor(isMuted ? COLOR_TILE_OFF : COLOR_TILE);
         GrFillRect(currentGState, left, top, right, bottom);
         /* Lampe */
         lampRadius = (bottom - top) / 2 - 2;
         if (lampRadius < 3) lampRadius = 3;
-        SetAreaColor(isMuted ? COLOR_TILE_OFF : (byte) ((channelNoteCount[channel] ? COLOR_CHANNEL : COLOR_CHANNEL_DARK) + (channel & 7)));
-        GrFillEllipse(currentGState, left + 4, (top + bottom) / 2 - lampRadius, left + 4 + 2 * lampRadius, (top + bottom) / 2 + lampRadius);
-        SetLineColor(isMuted ? COLOR_TILE_OFF_TEXT : COLOR_INK);
-        GrDrawEllipse(currentGState, left + 4, (top + bottom) / 2 - lampRadius, left + 4 + 2 * lampRadius, (top + bottom) / 2 + lampRadius);
+        PaintVoiceLamp(channel, tileIndex);
+        tileIndex++;
         /* Name, bei Bedarf gekuerzt; stumm: "aus" anhaengen */
         writePosition = BuildVoiceLabel(textBuffer, channel);
         if (isMuted) {
@@ -3539,7 +3613,7 @@ VoiceChannelAtPoint(sword x, sword y)
     if (!voicesPanelHeight || y < voicesPanelTop || y >= voicesPanelTop + voicesPanelHeight) return 0xff;
     for (channel = 0; channel < 16; channel++) {
         if (!(usedChannelMask & (1 << channel))) continue;
-        VoiceTileRect(tileIndex++, &left, &top, &right, &bottom);
+        VoiceTileRect(tileIndex, &left, &top, &right, &bottom);
         if (x >= left && x <= right && y >= top && y <= bottom) return (byte) channel;
     }
     return 0xff;
@@ -3605,8 +3679,12 @@ RedrawFelt(void)
 
 /* geaenderte Tasten und Notenzeile nachzeichnen */
 /* Geaenderte Tasten und ggf. die Notenzeile nachzeichnen und die
- * Merker loeschen; ohne Aenderung geschieht nichts. So wird beim
- * Spielen nur das Noetige gemalt statt der ganzen Flaeche. */
+ * Merker loeschen; ohne Aenderung geschieht nichts. Direkt auf den
+ * Bildschirm, aber jede Taste nur in ihren sichtbaren Teilen
+ * (PaintWhite mit avoidBlackKeys, 1.0.6): kein Vollbild-Puffer wie
+ * in 1.0.5, der die Wiedergabe ausbremste, und kein Uebermalen der
+ * Nachbar-Schwarzen, das vorher flackerte. Notenzeile und Stimmen-
+ * Lampen wie bisher nur bei Aenderung. */
 static void
 FlushDirtyDrawing(void)
 {
@@ -3614,20 +3692,21 @@ FlushDirtyDrawing(void)
     Boolean anyKeyDirty = FALSE;
 
     for (i = 0; i < 16; i++) if (dirtyKeyBits[i]) anyKeyDirty = TRUE;
-    if (!anyKeyDirty && !staffNeedsRedraw && !voicesNeedRedraw) return;
+    if (!anyKeyDirty && !staffNeedsRedraw && !voicesNeedRedraw && !dirtyVoiceLampMask) return;
     if (BeginDirectDrawing()) {
         for (i = lowestVisibleNote; i <= highestVisibleNote; i++) {
             if (dirtyKeyBits[i >> 3] & (1 << (i & 7))) PaintKey((byte) i);
         }
         if (staffNeedsRedraw) PaintStaff();
         if (voicesNeedRedraw) PaintVoices();
+        else if (dirtyVoiceLampMask) PaintDirtyVoiceLamps();
         EndDirectDrawing();
     }
     memset(dirtyKeyBits, 0, sizeof(dirtyKeyBits));
     staffNeedsRedraw = FALSE;
     voicesNeedRedraw = FALSE;
+    dirtyVoiceLampMask = 0;
 }
-
 #pragma code_seg()
 
 /***********************************************************************
@@ -3717,10 +3796,10 @@ SongNoteOn(byte note, byte velocity, byte channel)
 {
     if (mutedChannelMask & (1 << channel)) return;
     if (heldKeySources[note] & SOURCE_SONG) {
-        if (channelNoteCount[songNoteChannel[note]] && !--channelNoteCount[songNoteChannel[note]]) voicesNeedRedraw = TRUE;
+        if (channelNoteCount[songNoteChannel[note]] && !--channelNoteCount[songNoteChannel[note]]) dirtyVoiceLampMask |= 1 << songNoteChannel[note];
     }
     songNoteChannel[note] = channel;
-    if (!channelNoteCount[channel]++) voicesNeedRedraw = TRUE;
+    if (!channelNoteCount[channel]++) dirtyVoiceLampMask |= 1 << channel;
     PressNote(note, SOURCE_SONG, velocity);
 }
 
@@ -3730,7 +3809,7 @@ static void
 SongNoteOff(byte note, byte channel)
 {
     if (!(heldKeySources[note] & SOURCE_SONG) || songNoteChannel[note] != channel) return;
-    if (channelNoteCount[channel] && !--channelNoteCount[channel]) voicesNeedRedraw = TRUE;
+    if (channelNoteCount[channel] && !--channelNoteCount[channel]) dirtyVoiceLampMask |= 1 << channel;
     ReleaseNote(note, SOURCE_SONG);
 }
 

@@ -560,7 +560,7 @@ int main(void)
             run(20);
             CHECK(channelNoteCount[1] == 1 && channelNoteCount[2] == 1, "beide Stimmen klingen (%d %d)", channelNoteCount[1], channelNoteCount[2]);
             CHECK(songNoteChannel[36] == 1 && songNoteChannel[60] == 2, "Tasten kennen ihre Stimme");
-            CHECK(LitKeyColor(36, FALSE) == COLOR_CHANNEL + 1 && LitKeyColor(60, FALSE) == COLOR_CHANNEL + 2, "Stimmenfarben");
+            CHECK(LitKeyColor(36, FALSE) == COLOR_SONG && LitKeyColor(60, FALSE) == COLOR_SONG, "Wiedergabe blau");
             snap("stimmen");
             /* Klick auf die Kachel "2 Bass" (erste Kachel) schaltet sie stumm */
             {

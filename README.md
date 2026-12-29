@@ -1,6 +1,10 @@
 # Klavier für FreeGEOS
 
-**Version 1.0.3 (28. Dezember 2026):** Im Info-Fenster steht jetzt zusätzlich „Programmiert mit Hilfe von KI (Muse, ChatGPT und Claude)“. Sonst unverändert gegenüber 1.0.2.
+**Version 1.0.6 (29. Dezember 2026):** Die Wiedergabe läuft wieder im richtigen Tempo: Der Vollbild-Bildpuffer aus 1.0.5 ist raus. Stattdessen werden geänderte weiße Tasten nur in ihren sichtbaren Teilen neu gefüllt, die schwarzen Nachbartasten werden gar nicht erst übermalt – so flackert die Tastatur nicht und nichts bremst das Abspielen.
+
+**Version 1.0.5 (29. Dezember 2026):** Beim MIDI-Abspielen flackert auch die Tastatur nicht mehr: Geänderte Tasten (und Notenzeile/Stimmen-Lampen) werden erst in eine HugeBitmap gemalt und dann nur als Ausschnitt am Stück ausgegeben, statt jede Taste direkt auf dem Bildschirm zu füllen. Das Blau der Wiedergabe aus 1.0.4 bleibt.
+
+**Version 1.0.4 (29. Dezember 2026):** Beim MIDI-Abspielen flackert die Stimmen-Übersicht nicht mehr (nur die geänderte Lampe wird neu gezeichnet statt der ganzen Leiste), und die Tasten leuchten bei der Wiedergabe echt blau statt in Stimmenfarben (Kanal 1 war grün). Die Stimmenfarben bleiben an den Lampen der Übersicht.
 
 Mehrstimmiges Tasteninstrument für FreeGEOS (PC/GEOS 2.x und neuer):
 zwölf Klänge von Flügel über Cembalo bis Kirchenorgel, eine große Tastatur,
@@ -14,7 +18,7 @@ speichern, MIDI-Dateien laden und abspielen.
 *(Bilder aus dem Prüfstand; in FreeGEOS mit URW Sans und URW Roman)*
 
 [Alle 88 Tasten, Vollbild, Regenbogenfarben](bilder/88-tasten-vollbild.png) ·
-[Wiedergabe einer MIDI-Datei (grün)](bilder/wiedergabe.png) ·
+[Wiedergabe einer MIDI-Datei](bilder/wiedergabe.png) ·
 [16 Farben](bilder/16farben.png)
 
 ## Installation
@@ -71,8 +75,7 @@ MIDI-Datei speichern …*, *Info über Klavier*.
 Computertastatur (weich, mittel, kräftig), Soundkarte oder FM-Synthesizer.
 **Ansicht:** Vollbild, Tastatur (2, 3, 4, 5 Oktaven oder alle 88 Tasten),
 Notenzeile, Akkord- und Notennamen, Stimmen-Übersicht, *Alle Stimmen
-einschalten*, Leuchtfarbe (eigenes Spiel blau, Wiedergabe in Stimmenfarben –
-oder Regenbogen: jeder Ton seine Farbe), 16 Farben oder Echtfarben.
+einschalten*, Leuchtfarbe (blau – oder Regenbogen: jeder Ton seine Farbe), 16 Farben oder Echtfarben.
 
 ## Notenzeile
 
@@ -92,8 +95,9 @@ die Stimme gerade spielt), die Kanalnummer und der Name – der Spurname aus
 der Datei, sonst das General-MIDI-Instrument (deutsch, z. B. „3 Cembalo“).
 Ein **Klick auf die Kachel schaltet die Stimme stumm** (grau, durchgestrichen,
 „aus“), ein zweiter wieder ein; *Alle Stimmen einschalten* hebt alle auf.
-Bei der Wiedergabe leuchten Tasten und Notenköpfe in der Farbe ihrer Stimme
-(Kanal 1 grün, dann orange, violett, türkis, rot, gelb, blauviolett, braun).
+Bei der Wiedergabe leuchten Tasten und Notenköpfe blau; die Farbe ihrer
+Stimme (Kanal 1 grün, dann orange, violett, türkis, rot, gelb,
+blauviolett, braun) zeigt die Lampe der Kachel.
 Gespielt werden alle Stimmen mit dem gewählten Klang; das Schlagzeug
 (Kanal 10) bleibt weg.
 
@@ -124,8 +128,8 @@ Einstellungen stehen beim nächsten Start wieder da (GEOS.INI, Abschnitt
   über `SoundPlayToSampleStream`, ~70 ms Vorlauf wie bei GeoSynthy.
 - **Spielfläche:** ein `VisContent`, der so groß ist wie die Ansicht
   (`VCNA_SAME_WIDTH/HEIGHT_AS_VIEW`); alles wird aus der aktuellen Größe
-  berechnet. Beim Spielen werden nur die geänderten Tasten und die
-  Notenzeile neu gezeichnet. Schlüssel als Umrisse (aus der Schrift
+  berechnet. Beim Spielen werden nur die geänderten Tasten, die
+  Notenzeile und die geänderte Stimmen-Lampe neu gezeichnet. Schlüssel als Umrisse (aus der Schrift
   FreeSerif), mit `GrFillPolygon` in jeder Größe scharf.
 - **Wiedergabe** im UI-Thread mit 1/60-s-Takt; Lied und Aufnahme in einem
   verschiebbaren Speicherblock, Laden/Speichern im Prozess-Thread.
@@ -176,7 +180,7 @@ Aus `hilfe/HILFE-VORSCHLAG.TXT` wurde die compilierte Hilfedatei `fertig/KLAVH.0
 
 ## Version 1.0.1 (25. Dezember 2026)
 
-F1 löst die Hilfe nicht mehr selbst aus (`HelpSendHelpNotification` aus dem beweglichen DrawCode-Segment konnte nach dem Verschieben von Ressourcen mit KR-09 abstürzen, wie bei GeoWeihnacht 1.3). F1 geht jetzt wie eine unbekannte Taste an die Oberfläche weiter, die sie über `ATTR_GEN_HELP_FILE` („Klavier Hilfe“) und `ATTR_GEN_HELP_CONTEXT "TOC"` am Hauptfenster öffnet – derselbe Weg wie der Fragezeichen-Knopf, kein Doppel-Öffnen. In Basebox geprüft (F1 und Fragezeichen öffnen das Inhaltsverzeichnis, Thema und Schließen gehen, Kernfunktion läuft; Screenshot `bilder/hilfe.png`, Rot/Blau der Aufnahme korrigiert). Noch nicht hochgeladen.
+F1 löst die Hilfe nicht mehr selbst aus (`HelpSendHelpNotification` aus dem beweglichen DrawCode-Segment konnte nach dem Verschieben von Ressourcen mit KR-09 abstürzen, wie bei GeoWeihnacht 1.3). F1 geht jetzt wie eine unbekannte Taste an die Oberfläche weiter, die sie über `ATTR_GEN_HELP_FILE` („Klavier Hilfe“) und `ATTR_GEN_HELP_CONTEXT "TOC"` am Hauptfenster öffnet – derselbe Weg wie der Fragezeichen-Knopf, kein Doppel-Öffnen. In Basebox geprüft (F1 und Fragezeichen öffnen das Inhaltsverzeichnis, Thema und Schließen gehen, Kernfunktion läuft; Screenshot `bilder/hilfe.png`, Rot/Blau der Aufnahme korrigiert).
 
 ## Version 1.0.2 (27. Dezember 2026)
 
@@ -192,4 +196,4 @@ aufgeteilt. Ressourcen-, Objekt-, Nachrichten- und Token-Namen sowie
 alle sichtbaren Texte bleiben gleich; die Hilfe-/F1-Fassung aus 1.0.1
 ist unverändert enthalten. Regeln und Glossar stehen in
 `ARCHITEKTUR.md`. Gebaut (NC und EC, 0 Warnungen), Prüfstand und
-Basebox-Test bestanden; noch nicht hochgeladen.
+Basebox-Test bestanden.

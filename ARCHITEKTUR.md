@@ -1,6 +1,6 @@
 # Klavier – Architektur und Namensgebung
 
-Stand: Version 1.0.3 (27. Dezember 2026). Diese Datei erklärt, wie
+Stand: Version 1.0.6 (29. Dezember 2026). Diese Datei erklärt, wie
 `Klavier/klavier.goc` aufgebaut ist und nach welchen Regeln die Namen
 seit 1.0.2 gewählt sind, damit spätere Runden dasselbe Schema benutzen.
 
@@ -36,7 +36,11 @@ Alles steht in einer Datei, in dieser Reihenfolge:
 8. **Zeichnen** (UI-Thread, Segmente `DrawCode`/`StaffCode`) – Deckel,
    Stimmen-Übersicht, Notenzeile, Filzstreifen, Tastatur. Alle Maße
    rechnet `ComputeLayout` aus `surfaceWidth`/`surfaceHeight`; beim
-   Spielen malt `FlushDirtyDrawing` nur die geänderten Tasten.
+   Spielen malt `FlushDirtyDrawing` nur die geänderten Tasten, weiße
+   seit 1.0.6 nur in ihren sichtbaren Teilen (`PaintWhite` mit
+   `avoidBlackKeys`), damit die Nachbar-Schwarzen nicht übermalt
+   werden und nichts flackert – ohne Bild-Puffer, der in 1.0.5 als
+   24-Bit-HugeBitmap der ganzen Fläche die Wiedergabe ausbremste.
 9. **Spiellogik** (UI-Thread) – Töne (`PressNote`/`ReleaseNote`),
    Pedal, Aufnahme/Wiedergabe (`SequenceTick`), Maus und
    Computertastatur (`HandleKeyboardKey`, `KeyAtPoint`).
