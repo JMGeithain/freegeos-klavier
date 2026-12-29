@@ -108,7 +108,8 @@ Klicken Sie auf eine Kachel, um die Stimme stumm zu schalten - etwa um
 die rechte Hand selbst zu ben. Ein zweiter Klick schaltet sie wieder
 ein. Ansicht, "Alle Stimmen einschalten" schaltet alle wieder ein.
 
-Beim Abspielen leuchten Tasten und Noten in der Farbe ihrer Stimme.
+Beim Abspielen leuchten Tasten und Noten blau; die Farbe ihrer Stimme
+zeigt die Lampe der Kachel.
 
 --------------------------------------------------------------------
 Seite ANSICHT: Ansicht und Vollbild
@@ -119,7 +120,7 @@ wachsen mit. F11 oder Ansicht, "Vollbild" fllt den ganzen Bildschirm.
 Tastatur: 2 Oktaven (sehr groáe Tasten), 3, 4 oder 5 Oktaven oder alle
 88 Tasten eines Konzertflgels.
 
-Leuchtfarbe: blau beim eigenen Spiel und grn bei der Wiedergabe - oder
+Leuchtfarbe: blau beim eigenen Spiel und bei der Wiedergabe - oder
 Regenbogenfarben, bei denen jeder Ton seine eigene Farbe hat.
 
 16 Farben / Echtfarben: fr Bildschirmtreiber mit wenigen Farben.
