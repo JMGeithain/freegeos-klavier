@@ -60,7 +60,7 @@ MIDI
 
 HILFE
   Die Hilfedatei heiát "Klavier Hilfe" (USERDATA\HELP), Kontext TOC.
-  Vorschlag: HILFE\HILFE-VORSCHLAG.TXT
+  Quelle: HILFE\KLAVIER.TXT
 
 KENNUNG
   Token KLAV, Hersteller-ID 16506

@@ -1,5 +1,8 @@
 # Klavier für FreeGEOS
 
+**Hilfe neu gesetzt (2. Januar 2027):** Inhaltsverzeichnis mit eingerückten blauen Pfeilen, Schrift und Abstände wie in den Originalhilfen. Die Taste F1 und das Fragezeichen öffnen sie wie bisher. Am Programm ändert sich nichts, es genügt, `fertig/KLAVH.000` nach `USERDATA\HELP` zu kopieren. Der Text steht in `hilfe/klavier.txt`, gebaut wird mit
+`python3 tools/hilfe.py hilfe/klavier.txt "Klavier Hilfe" fertig/KLAVH.000`.
+
 **Version 1.0.6 (29. Dezember 2026):** Die Wiedergabe läuft wieder im richtigen Tempo: Der Vollbild-Bildpuffer aus 1.0.5 ist raus. Stattdessen werden geänderte weiße Tasten nur in ihren sichtbaren Teilen neu gefüllt, die schwarzen Nachbartasten werden gar nicht erst übermalt – so flackert die Tastatur nicht und nichts bremst das Abspielen.
 
 **Version 1.0.5 (29. Dezember 2026):** Beim MIDI-Abspielen flackert auch die Tastatur nicht mehr: Geänderte Tasten (und Notenzeile/Stimmen-Lampen) werden erst in eine HugeBitmap gemalt und dann nur als Ausschnitt am Stück ausgegeben, statt jede Taste direkt auf dem Bildschirm zu füllen. Das Blau der Wiedergabe aus 1.0.4 bleibt.
@@ -139,7 +142,7 @@ Einstellungen stehen beim nächsten Start wieder da (GEOS.INI, Abschnitt
   `Klavier/kbutton.goh`. Quelltext im GEOS-Zeichensatz in ASCII-Schreibweise; alle
   gezeichneten Texte und Meldungen liegen in `StringsUI` (ResEdit).
 - „Info über Klavier“ im Menü Datei mit Möllerjaner-Logo. Hilfe als eigene
-  FreeGEOS-Hilfe „Klavier Hilfe“, Vorschlag in `hilfe/HILFE-VORSCHLAG.TXT`.
+  FreeGEOS-Hilfe „Klavier Hilfe“, Quelle in `hilfe/klavier.txt`.
 - Kennung `KLAV`, Hersteller-ID 16506.
 
 ## Bauen
@@ -176,7 +179,7 @@ python3 midi_check.py pruefe && python3 render.py
 
 ## Echte GeoWrite-Hilfe (25. Dezember 2026)
 
-Aus `hilfe/HILFE-VORSCHLAG.TXT` wurde die compilierte Hilfedatei `fertig/KLAVH.000` („Klavier Hilfe“) erzeugt (Berkeley-Systemschrift, Umlaute korrekt). Sie gehört nach `USERDATA\HELP`; F1 bzw. das Fragezeichen öffnet sie.  Nur eine Sprachfassung mit demselben Langnamen darf dort liegen.
+Aus `hilfe/klavier.txt` wurde die compilierte Hilfedatei `fertig/KLAVH.000` („Klavier Hilfe“) erzeugt (mit `tools/hilfe.py`). Sie gehört nach `USERDATA\HELP`; F1 bzw. das Fragezeichen öffnet sie.  Nur eine Sprachfassung mit demselben Langnamen darf dort liegen.
 
 ## Version 1.0.1 (25. Dezember 2026)
 

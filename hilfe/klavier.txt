@@ -1,0 +1,79 @@
+# TOC | Klavier – Hilfe
+Klavier ist ein Tasteninstrument mit zwölf Klängen. Sie spielen mit der Maus oder der Computertastatur, mehrere Töne gleichzeitig und mit Haltepedal. Über der Tastatur zeigt eine Notenzeile, welche Töne gerade klingen und wie der Akkord heißt.
+> Spielen -> SPIELEN
+> Klänge -> KLAENGE
+> Notenzeile -> NOTEN
+> Aufnehmen und MIDI-Dateien -> MIDI
+> Stimmen einer MIDI-Datei -> STIMMEN
+> Ansicht und Vollbild -> ANSICHT
+> Tasten -> TASTEN
+
+# SPIELEN | Spielen
+**Mit der Maus**
+* Klicken Sie auf eine Taste. Je weiter vorn (unten) Sie sie treffen, desto kräftiger der Anschlag.
+* Halten Sie die Maustaste gedrückt und ziehen Sie über die Tasten, um zu gleiten.
+**Mit der Computertastatur**
+* **Y X C V B N M , . -** spielt die weißen Tasten von c bis e', die Reihe darüber (**S D G H J L Ö**) die schwarzen.
+* **Q W E R T Z U I O P Ü** spielt c' bis f'', die Ziffern **2 3 5 6 7 9 0** die schwarzen Tasten dazu.
+* **Pfeil links, rechts** verschiebt alles um eine Oktave. Der hellrote Streifen über der Tastatur zeigt, welche Tasten gerade gelten.
+* Den Anschlag wählen Sie im Menü **Klang:** weich, mittel oder kräftig.
+**Haltepedal:** Halten Sie die Leertaste gedrückt oder kreuzen Sie **Pedal** in der Bedienleiste an. Losgelassene Töne klingen dann weiter.
+**Esc** schaltet alle Töne aus.
+
+# KLAENGE | Klänge
+Wählen Sie den Klang in der Bedienleiste oder mit Pfeil hoch und runter: Flügel, E-Piano, Cembalo, Kirchenorgel, Jazz-Orgel, Harmonium, Akkordeon, Celesta, Vibraphon, Spieluhr, Streicher und Harfe.
+* Flügel, E-Piano, Harfe und Vibraphon werden lauter und heller, wenn Sie kräftiger anschlagen.
+* Orgel und Cembalo klingen wie die echten immer gleich laut.
+**Im Menü Klang**
+* **Hall:** ohne, Zimmer, Saal oder Kirche
+* **Lautstärke:** leise, mittel, laut, sehr laut
+* **Soundkarte:** alle Klänge in voller Qualität
+* **FM-Synthesizer / PC-Lautsprecher:** wenn keine Soundkarte mit Sample-Wiedergabe da ist
+
+# NOTEN | Notenzeile
+Jeder klingende Ton erscheint als farbiger Notenkopf im Violin- oder Bassschlüssel (ab c' im Violinschlüssel). Sehr hohe oder tiefe Töne stehen eine oder zwei Oktaven versetzt, daneben eine 8 oder 15.
+**Rechts steht**
+* **bei einem Akkord** sein Name, zum Beispiel C-Dur, a-Moll, G7, Cmaj7. Liegt nicht der Grundton unten, folgt der Basston nach dem Schrägstrich: C-Dur/E.
+* **bei zwei Tönen** das Intervall (Terz, Quinte ...)
+* **bei einem Ton** sein Name und seine Frequenz in Hertz
+Darunter stehen alle Notennamen: C (große Oktave), c (kleine Oktave), c' (eingestrichen) und so weiter.
+Im Menü **Ansicht** lassen sich Notenzeile sowie Akkord- und Notennamen ausschalten. Dann wird die Tastatur größer.
+
+# MIDI | Aufnehmen und MIDI-Dateien
+**Die drei Bildknöpfe in der Bedienleiste**
+* **Roter Punkt** (F7): Aufnahme
+* **Dreieck** (F5): Abspielen. Während der Wiedergabe zeigt es zwei Balken für Pause. Ein weiterer Klick spielt an derselben Stelle weiter.
+* **Quadrat** (F6): Stopp und zurück zum Anfang
+**Aufnehmen**
+1. Klicken Sie den roten Punkt an und spielen Sie. Oben rechts läuft die Zeit mit.
+2. **Stopp** beendet die Aufnahme, das Dreieck spielt sie vor.
+3. Mit **Datei, Aufnahme als MIDI-Datei speichern** sichern Sie sie. Wählen Sie den Ordner und geben Sie einen Namen mit höchstens 8 Zeichen ein, .MID wird angehängt.
+**Öffnen**
+* **Datei, MIDI-Datei öffnen** spielt die Datei gleich ab. Steht darin ein Instrument, wählt Klavier den passenden Klang.
+* Mit **Tempo %** spielen Sie langsamer, zum Mitlesen und Üben, oder schneller.
+Weiter: [Stimmen einer MIDI-Datei](STIMMEN)
+
+# STIMMEN | Stimmen einer MIDI-Datei
+**Ansicht, Stimmen-Übersicht (MIDI)** zeigt unter dem Deckel für jede Stimme (jeden MIDI-Kanal) eine Kachel. Darauf stehen ihr Name aus der Datei oder ihr Instrument und eine Lampe, die leuchtet, solange die Stimme spielt.
+* Ein Klick auf eine Kachel schaltet die Stimme stumm, etwa um die rechte Hand selbst zu üben. Ein zweiter Klick schaltet sie wieder ein.
+* **Ansicht, Alle Stimmen einschalten** schaltet alle wieder ein.
+* Beim Abspielen leuchten Tasten und Noten blau. Die Farbe ihrer Stimme zeigt die Lampe der Kachel.
+
+# ANSICHT | Ansicht und Vollbild
+Das Fenster lässt sich beliebig groß ziehen, Tastatur und Notenzeile wachsen mit.
+* **Vollbild** (F11) füllt den ganzen Bildschirm.
+* **Tastatur:** 2 Oktaven (sehr große Tasten), 3, 4 oder 5 Oktaven oder alle 88 Tasten eines Konzertflügels
+* **Leuchtfarbe:** blau oder Regenbogenfarben, bei denen jeder Ton seine eigene Farbe hat
+* **16 Farben / Echtfarben:** für Bildschirmtreiber mit wenigen Farben
+
+# TASTEN | Tasten
+* **Pfeil links, rechts:** Oktave verschieben
+* **Pfeil hoch, runter:** Klang wählen
+* **Leertaste:** Haltepedal
+* **Esc:** alle Töne aus
+* **F5:** Abspielen und Pause
+* **F6:** Stopp
+* **F7:** Aufnahme
+* **F11:** Vollbild
+* **F1:** diese Hilfe
+Welche Tasten die Töne spielen, steht unter [Spielen](SPIELEN).
